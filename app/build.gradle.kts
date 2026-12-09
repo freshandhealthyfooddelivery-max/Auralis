@@ -17,8 +17,8 @@ android {
         applicationId = "com.auralis.app"
         minSdk = 30
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0.0-NAHIM"
+        versionCode = 2
+        versionName = "2.0.0-NAHIM"
     }
 
     buildTypes {
@@ -56,4 +56,9 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.fragment:fragment-ktx:1.9.1")
+    implementation("androidx.biometric:biometric:1.4.0")
+    implementation("androidx.work:work-runtime:2.12.0")
+    implementation("androidx.datastore:datastore-preferences:1.3.0")
+    implementation("androidx.graphics:graphics-shapes:1.1.0")
 }
