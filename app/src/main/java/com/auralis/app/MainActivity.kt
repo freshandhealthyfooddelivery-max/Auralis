@@ -48,6 +48,7 @@ import com.auralis.app.service.HealthWatchdogWorker
 import com.auralis.app.service.ImmortalKeepAliveService
 import com.auralis.app.ui.*
 import com.auralis.app.widget.AuralisWidgetProvider
+import java.util.Locale
 
 class MainActivity : FragmentActivity(), TextToSpeech.OnInitListener {
 
@@ -67,17 +68,7 @@ class MainActivity : FragmentActivity(), TextToSpeech.OnInitListener {
 
         HealthWatchdogWorker.schedule(applicationContext)
         AuralisWidgetProvider.refreshAll(applicationContext)
-        if (prefs.masterSwitch) {
-            ImmortalKeepAliveService.start(applicationContext)
-            runCatching {
-                NotificationListenerService.requestRebind(
-                    ComponentName(applicationContext, AuralisListenerService::class.java)
-                )
-            }
-            if (Build.VERSION.SDK_INT >= 37) {
-                runCatching { startForegroundService(Intent(this, AuralisListenerService::class.java)) }
-            }
-        }
+        ensureServicesBound()
 
         setContent {
             var currentTab by remember { mutableIntStateOf(0) }
@@ -167,6 +158,25 @@ class MainActivity : FragmentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        ensureServicesBound()
+    }
+
+    private fun ensureServicesBound() {
+        if (prefs.masterSwitch) {
+            ImmortalKeepAliveService.start(applicationContext)
+            runCatching {
+                NotificationListenerService.requestRebind(
+                    ComponentName(applicationContext, AuralisListenerService::class.java)
+                )
+            }
+            if (Build.VERSION.SDK_INT >= 37) {
+                runCatching { startForegroundService(Intent(this, AuralisListenerService::class.java)) }
+            }
+        }
+    }
+
     private fun triggerBiometricAuth(isBn: Boolean, onSuccess: () -> Unit) {
         val bm = BiometricManager.from(this)
         val authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
@@ -193,7 +203,16 @@ class MainActivity : FragmentActivity(), TextToSpeech.OnInitListener {
         prompt.authenticate(info)
     }
 
-    override fun onInit(status: Int) {}
+    override fun onInit(status: Int) {
+        if (status == TextToSpeech.SUCCESS) {
+            runCatching {
+                val loc = previewTts?.voice?.locale ?: Locale.getDefault()
+                if (previewTts?.language == null) {
+                    previewTts?.language = loc
+                }
+            }
+        }
+    }
 
     override fun onDestroy() {
         MasterAudioPipeline.stopAll(previewTts)
