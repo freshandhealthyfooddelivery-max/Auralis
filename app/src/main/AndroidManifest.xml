@@ -35,14 +35,14 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTop">
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.Auralis.Splash">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
 
-        <!-- মূল ভয়েস নোটিফিকেশন লিসেনার সার্ভিস -->
         <service
             android:name=".service.AuralisListenerService"
             android:exported="true"
@@ -57,7 +57,6 @@
             </intent-filter>
         </service>
 
-        <!-- ২৪/৭ অমর (Immortal) Keep-Alive সার্ভিস: রিসেন্ট ক্লিয়ার করলেও প্রসেস ধরে রাখবে -->
         <service
             android:name=".service.ImmortalKeepAliveService"
             android:exported="false"
@@ -80,6 +79,18 @@
         </service>
 
         <receiver
+            android:name=".widget.AuralisWidgetProvider"
+            android:exported="true"
+            android:label="Auralis • NAHIM">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/auralis_widget_info" />
+        </receiver>
+
+        <receiver
             android:name=".receiver.SystemRecoveryReceiver"
             android:enabled="true"
             android:exported="true">
@@ -98,7 +109,6 @@
             android:enabled="true"
             android:exported="false" />
 
-        <!-- গোপন SMS কমান্ড রিসিভার (চুরি হলে সাইরেন, লোকেশন SMS ও কল) -->
         <receiver
             android:name=".receiver.AntiTheftSmsReceiver"
             android:enabled="true"
@@ -109,7 +119,6 @@
             </intent-filter>
         </receiver>
 
-        <!-- ভুল পিন/পাসওয়ার্ড ডিটেক্টর ও আনইনস্টল সুরক্ষা -->
         <receiver
             android:name=".receiver.AuralisDeviceAdminReceiver"
             android:description="@string/app_name"
