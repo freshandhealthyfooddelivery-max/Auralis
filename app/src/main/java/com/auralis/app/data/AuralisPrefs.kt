@@ -2,7 +2,9 @@ package com.auralis.app.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.auralis.app.engine.AudioOutputChannel
 import com.auralis.app.engine.ChimeStyle
+import com.auralis.app.engine.EqPreset
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -51,6 +53,47 @@ class AuralisPrefs(context: Context) {
             SmartProfile.valueOf(sp.getString("active_profile", SmartProfile.NORMAL.name) ?: SmartProfile.NORMAL.name)
         }.getOrDefault(SmartProfile.NORMAL)
         set(v) = sp.edit().putString("active_profile", v.name).apply()
+
+    // --- Broadcast Audio & Independent Volume (0% - 200%) ---
+    var independentVolumePct: Int
+        get() = sp.getInt("ind_volume_pct", 145)
+        set(v) = sp.edit().putInt("ind_volume_pct", v).apply()
+
+    var preAmpBoostDb: Int
+        get() = sp.getInt("preamp_boost_db", 10)
+        set(v) = sp.edit().putInt("preamp_boost_db", v).apply()
+
+    var vocalClarityPct: Int
+        get() = sp.getInt("vocal_clarity_pct", 75)
+        set(v) = sp.edit().putInt("vocal_clarity_pct", v).apply()
+
+    var eqPreset: EqPreset
+        get() = runCatching {
+            EqPreset.valueOf(sp.getString("eq_preset", EqPreset.STUDIO_VOICE.name) ?: EqPreset.STUDIO_VOICE.name)
+        }.getOrDefault(EqPreset.STUDIO_VOICE)
+        set(v) = sp.edit().putString("eq_preset", v.name).apply()
+
+    var audioOutputChannel: AudioOutputChannel
+        get() = runCatching {
+            AudioOutputChannel.valueOf(sp.getString("audio_out_channel", AudioOutputChannel.MEDIA.name) ?: AudioOutputChannel.MEDIA.name)
+        }.getOrDefault(AudioOutputChannel.MEDIA)
+        set(v) = sp.edit().putString("audio_out_channel", v.name).apply()
+
+    var overrideHardwareVolume: Boolean
+        get() = sp.getBoolean("override_hw_vol", true)
+        set(v) = sp.edit().putBoolean("override_hw_vol", v).apply()
+
+    var naturalPunctuationPauses: Boolean
+        get() = sp.getBoolean("natural_pauses", true)
+        set(v) = sp.edit().putBoolean("natural_pauses", v).apply()
+
+    var dailyBriefingEnabled: Boolean
+        get() = sp.getBoolean("daily_briefing_on", true)
+        set(v) = sp.edit().putBoolean("daily_briefing_on", v).apply()
+
+    var lastBriefingDay: Int
+        get() = sp.getInt("last_briefing_day", -1)
+        set(v) = sp.edit().putInt("last_briefing_day", v).apply()
 
     // --- Anti-Theft ও চুরি প্রতিরোধ ভল্ট ---
     var trustedPhoneNumber: String
@@ -325,10 +368,6 @@ class AuralisPrefs(context: Context) {
         get() = sp.getString("blacklist_words", "") ?: ""
         set(v) = sp.edit().putString("blacklist_words", v).apply()
 
-    var logRetentionDays: Int
-        get() = sp.getInt("log_retention_days", 30)
-        set(v) = sp.edit().putInt("log_retention_days", v).apply()
-
     fun getBlockedApps(): Set<String> = sp.getStringSet("blocked_apps", emptySet()) ?: emptySet()
     fun setBlockedApps(set: Set<String>) = sp.edit().putStringSet("blocked_apps", set).apply()
 
@@ -405,21 +444,27 @@ class AuralisPrefs(context: Context) {
         when (profile) {
             SmartProfile.NORMAL -> {
                 readMode = ReadMode.FULL_MESSAGE; headphoneOnlyMode = false; privacyOnLockScreen = false; quietHoursEnabled = false; muteWhenScreenOn = false
+                eqPreset = EqPreset.STUDIO_VOICE
             }
             SmartProfile.OFFICE -> {
                 readMode = ReadMode.TITLE_ONLY; privacyOnLockScreen = true; headphoneOnlyMode = false; muteWhenScreenOn = true
+                eqPreset = EqPreset.SOFT_NIGHT
             }
             SmartProfile.RIDING -> {
                 readMode = ReadMode.TITLE_ONLY; headphoneOnlyMode = true; shakeToStop = true; muteWhenScreenOn = false
+                eqPreset = EqPreset.STREET_LOUD
             }
             SmartProfile.NIGHT -> {
                 quietHoursEnabled = true; privacyOnLockScreen = true
+                eqPreset = EqPreset.SOFT_NIGHT
             }
             SmartProfile.DRIVING -> {
                 readMode = ReadMode.FULL_MESSAGE; headphoneOnlyMode = true; adaptiveSpeedLongText = true; shakeToStop = true
+                eqPreset = EqPreset.STREET_LOUD
             }
             SmartProfile.STUDY -> {
                 readMode = ReadMode.SMART_SUMMARY; muteWhenScreenOn = true; privacyOnLockScreen = true
+                eqPreset = EqPreset.SOFT_NIGHT
             }
         }
     }
@@ -433,6 +478,10 @@ class AuralisPrefs(context: Context) {
         obj.put("readMode", readMode.name)
         obj.put("luxuryTheme", luxuryTheme.name)
         obj.put("chimeStyle", chimeStyle.name)
+        obj.put("independentVolumePct", independentVolumePct)
+        obj.put("preAmpBoostDb", preAmpBoostDb)
+        obj.put("vocalClarityPct", vocalClarityPct)
+        obj.put("eqPreset", eqPreset.name)
         obj.put("speechRate", speechRate.toDouble())
         obj.put("speechPitch", speechPitch.toDouble())
         obj.put("pronunciation", sp.getString("pronunciation_dict", "{}"))
@@ -449,6 +498,10 @@ class AuralisPrefs(context: Context) {
         if (obj.has("readMode")) readMode = ReadMode.valueOf(obj.getString("readMode"))
         if (obj.has("luxuryTheme")) luxuryTheme = LuxuryTheme.valueOf(obj.getString("luxuryTheme"))
         if (obj.has("chimeStyle")) chimeStyle = ChimeStyle.valueOf(obj.getString("chimeStyle"))
+        if (obj.has("independentVolumePct")) independentVolumePct = obj.getInt("independentVolumePct")
+        if (obj.has("preAmpBoostDb")) preAmpBoostDb = obj.getInt("preAmpBoostDb")
+        if (obj.has("vocalClarityPct")) vocalClarityPct = obj.getInt("vocalClarityPct")
+        if (obj.has("eqPreset")) eqPreset = EqPreset.valueOf(obj.getString("eqPreset"))
         if (obj.has("speechRate")) speechRate = obj.getDouble("speechRate").toFloat()
         if (obj.has("speechPitch")) speechPitch = obj.getDouble("speechPitch").toFloat()
         if (obj.has("pronunciation")) sp.edit().putString("pronunciation_dict", obj.getString("pronunciation")).apply()
