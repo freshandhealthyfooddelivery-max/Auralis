@@ -21,7 +21,6 @@ class AuralisPrefs(context: Context) {
 
     val sp: SharedPreferences = context.getSharedPreferences("auralis_nahim_prefs", Context.MODE_PRIVATE)
 
-    // --- কোর ও Immortal সেটিংস ---
     var masterSwitch: Boolean
         get() = sp.getBoolean("master_switch", true)
         set(v) = sp.edit().putBoolean("master_switch", v).apply()
@@ -54,7 +53,6 @@ class AuralisPrefs(context: Context) {
         }.getOrDefault(SmartProfile.NORMAL)
         set(v) = sp.edit().putString("active_profile", v.name).apply()
 
-    // --- Broadcast Audio & Independent Volume (0% - 200%) ---
     var independentVolumePct: Int
         get() = sp.getInt("ind_volume_pct", 145)
         set(v) = sp.edit().putInt("ind_volume_pct", v).apply()
@@ -95,7 +93,6 @@ class AuralisPrefs(context: Context) {
         get() = sp.getInt("last_briefing_day", -1)
         set(v) = sp.edit().putInt("last_briefing_day", v).apply()
 
-    // --- Anti-Theft ও চুরি প্রতিরোধ ভল্ট ---
     var trustedPhoneNumber: String
         get() = sp.getString("trusted_phone", "") ?: ""
         set(v) = sp.edit().putString("trusted_phone", v).apply()
@@ -144,7 +141,6 @@ class AuralisPrefs(context: Context) {
         get() = sp.getLong("last_wrong_pin_ms", 0L)
         set(v) = sp.edit().putLong("last_wrong_pin_ms", v).apply()
 
-    // --- ২-পার্ট টেমপ্লেট ও টেক্সট ইঞ্জিন ---
     var readMode: ReadMode
         get() = runCatching {
             ReadMode.valueOf(sp.getString("read_mode", ReadMode.FULL_MESSAGE.name) ?: ReadMode.FULL_MESSAGE.name)
@@ -169,7 +165,6 @@ class AuralisPrefs(context: Context) {
         get() = sp.getString("custom_regex_skip", "") ?: ""
         set(v) = sp.edit().putString("custom_regex_skip", v).apply()
 
-    // --- অডিও ও ভয়েস স্টুডিও ---
     var useSystemDefaultVoice: Boolean
         get() = sp.getBoolean("use_system_default_voice", true)
         set(v) = sp.edit().putBoolean("use_system_default_voice", v).apply()
@@ -218,7 +213,6 @@ class AuralisPrefs(context: Context) {
         get() = sp.getInt("repeat_urgent_count", 1)
         set(v) = sp.edit().putInt("repeat_urgent_count", v).apply()
 
-    // --- স্মার্ট পার্সিং ও প্রাইভেসি ---
     var smartFinancialParser: Boolean
         get() = sp.getBoolean("smart_financial_parser", true)
         set(v) = sp.edit().putBoolean("smart_financial_parser", v).apply()
@@ -311,7 +305,6 @@ class AuralisPrefs(context: Context) {
         get() = sp.getInt("quiet_end_hr", 6)
         set(v) = sp.edit().putInt("quiet_end_hr", v).apply()
 
-    // --- ব্যাটারি, কল ও সিস্টেম মনিটর ---
     var batteryLowAlertPct: Int
         get() = sp.getInt("battery_low_pct", 15)
         set(v) = sp.edit().putInt("battery_low_pct", v).apply()
@@ -367,6 +360,10 @@ class AuralisPrefs(context: Context) {
     var blacklistWordsRaw: String
         get() = sp.getString("blacklist_words", "") ?: ""
         set(v) = sp.edit().putString("blacklist_words", v).apply()
+
+    var logRetentionDays: Int
+        get() = sp.getInt("log_retention_days", 30)
+        set(v) = sp.edit().putInt("log_retention_days", v).apply()
 
     fun getBlockedApps(): Set<String> = sp.getStringSet("blocked_apps", emptySet()) ?: emptySet()
     fun setBlockedApps(set: Set<String>) = sp.edit().putStringSet("blocked_apps", set).apply()
