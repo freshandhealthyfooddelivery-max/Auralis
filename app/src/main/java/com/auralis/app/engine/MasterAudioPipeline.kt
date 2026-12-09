@@ -2,8 +2,8 @@ package com.auralis.app.engine
 
 import android.content.Context
 import android.media.*
-import android.media.audiofx.LoudnessEnhancer
 import android.os.Bundle
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.auralis.app.data.AuralisPrefs
@@ -17,6 +17,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.tanh
 
 enum class EqPreset { STUDIO_VOICE, STREET_LOUD, BASS_WARMTH, SOFT_NIGHT, FLAT_PURE }
@@ -70,7 +71,10 @@ object MasterAudioPipeline {
                         }
                     })
 
-                    val res = tts.synthesizeToFile(text, Bundle(), wavFile, utteranceId)
+                    val synthParams = Bundle().apply {
+                        putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
+                    }
+                    val res = tts.synthesizeToFile(text, synthParams, wavFile, utteranceId)
                     if (res == TextToSpeech.SUCCESS) {
                         latch.await(6, TimeUnit.SECONDS)
                     }
@@ -90,7 +94,6 @@ object MasterAudioPipeline {
             }
 
             if (!playedViaPipeline && !stopRequested.get() && tts != null) {
-                // ফলব্যাক: সরাসরি TTS দিয়েও হাই-ভলিউম চ্যানেলে বাজানো
                 onStart()
                 playDirectFallback(context, tts, text, prefs)
             }
@@ -131,7 +134,7 @@ object MasterAudioPipeline {
                 bitsPerSample = ByteBuffer.wrap(bytes, pos + 22, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt()
             } else if (id == "data") {
                 dataOffset = pos + 8
-                dataLength = minOf(size, bytes.size - dataOffset)
+                dataLength = if (size == 0) bytes.size - dataOffset else minOf(size, bytes.size - dataOffset)
                 break
             }
             pos += 8 + size + (size and 1)
@@ -162,19 +165,18 @@ object MasterAudioPipeline {
     }
 
     private fun applyStudioDsp(samples: FloatArray, prefs: AuralisPrefs) {
-        // ১. পিক নরমালাইজেশন (নীরব ক্লিপকে স্পষ্ট লেভেলে আনা)
         var peak = 0.001f
         for (s in samples) {
             val a = abs(s)
             if (a > peak) peak = a
         }
-        val normGain = (0.86f / peak).coerceIn(1.0f, 7.5f)
+        val normGain = (0.86f / peak).coerceIn(1.0f, 8.0f)
 
-        // ২. ব্রডকাস্ট EQ ও ভোকাল ক্ল্যারিটি ফিল্টার
         val clarity = (prefs.vocalClarityPct / 100f).coerceIn(0f, 1f)
         val eq = prefs.eqPreset
-        val volScale = (prefs.independentVolumePct / 100f).coerceIn(0.1f, 2.5f)
-        val masterDrive = normGain * volScale
+        val volScale = (prefs.independentVolumePct / 100f).coerceIn(0.15f, 2.5f)
+        val preAmpGain = 10.0.pow((prefs.preAmpBoostDb.coerceIn(0, 18)) / 20.0).toFloat()
+        val masterDrive = normGain * volScale * preAmpGain
 
         var prev = 0f
         var lpState = 0f
@@ -193,19 +195,18 @@ object MasterAudioPipeline {
                 EqPreset.FLAT_PURE -> x + hp * (0.15f * clarity)
             }
 
-            // ৩. ওয়ার্ম tanh ব্রডকাস্ট লিমিটার (আওয়াজ না ফাটিয়ে ৩ গুণ জোরালো করে)
             val driven = eqSample * masterDrive
-            samples[i] = if (abs(driven) > 0.75f) tanh(driven.toDouble()).toFloat() else driven
+            samples[i] = if (abs(driven) > 0.72f) tanh(driven.toDouble()).toFloat() else driven
         }
     }
 
     private fun playProcessedPcm(context: Context, pcm: ShortArray, sampleRate: Int, prefs: AuralisPrefs) {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val channel = prefs.audioOutputChannel
-        val streamType = when (channel) {
-            AudioOutputChannel.ALARM -> AudioManager.STREAM_ALARM
-            AudioOutputChannel.ASSISTANT -> AudioManager.STREAM_MUSIC
-            AudioOutputChannel.MEDIA -> AudioManager.STREAM_MUSIC
+        val streamType = if (prefs.useAlarmChannelInSilent || channel == AudioOutputChannel.ALARM) {
+            AudioManager.STREAM_ALARM
+        } else {
+            AudioManager.STREAM_MUSIC
         }
         val usage = when {
             prefs.useAlarmChannelInSilent || channel == AudioOutputChannel.ALARM -> AudioAttributes.USAGE_ALARM
@@ -215,12 +216,11 @@ object MasterAudioPipeline {
 
         val savedVol = am.getStreamVolume(streamType)
         val maxVol = am.getStreamMaxVolume(streamType)
-        val targetHwRatio = (prefs.independentVolumePct.coerceIn(20, 100)) / 100f
+        val targetHwRatio = (prefs.independentVolumePct.coerceIn(25, 100)) / 100f
         val targetVol = (maxVol * targetHwRatio).toInt().coerceIn(1, maxVol)
         var volOverridden = false
 
         val focusReq = requestFocus(am, prefs.mediaBehavior, usage)
-        var enhancer: LoudnessEnhancer? = null
 
         try {
             if (prefs.overrideHardwareVolume && savedVol < targetVol) {
@@ -252,16 +252,8 @@ object MasterAudioPipeline {
                 .build()
 
             activeTrack = track
-
-            val boostMb = (prefs.preAmpBoostDb * 100).coerceIn(0, 1800)
-            if (boostMb > 0) {
-                runCatching {
-                    enhancer = LoudnessEnhancer(track.audioSessionId).apply {
-                        setTargetGain(boostMb)
-                        enabled = true
-                    }
-                }
-            }
+            val totalDurationMs = (pcm.size.toLong() * 1000L) / sampleRate
+            val playStartMs = SystemClock.elapsedRealtime()
 
             track.play()
             var offset = 0
@@ -272,13 +264,14 @@ object MasterAudioPipeline {
                 offset += len
             }
 
-            if (!stopRequested.get()) {
-                // শেষ অংশের প্লেব্যাক সম্পূর্ণ হওয়া পর্যন্ত অপেক্ষা
-                val tailMs = ((minBuf.toLong() / 2L) * 1000L / sampleRate).coerceIn(60L, 350L)
-                Thread.sleep(tailMs)
+            // সম্পূর্ণ কথা স্পিকার দিয়ে বের হওয়া পর্যন্ত নিরাপদ অপেক্ষা (কখনোই মাঝপথে কাটবে না)
+            while (!stopRequested.get()) {
+                val headPos = runCatching { track.playbackHeadPosition }.getOrDefault(pcm.size)
+                val elapsed = SystemClock.elapsedRealtime() - playStartMs
+                if (headPos >= pcm.size || elapsed >= totalDurationMs + 900L) break
+                Thread.sleep(35L)
             }
         } finally {
-            runCatching { enhancer?.release() }
             runCatching {
                 activeTrack?.stop()
                 activeTrack?.release()
@@ -319,7 +312,11 @@ object MasterAudioPipeline {
                 }
             }
             tts.setAudioAttributes(AudioAttributes.Builder().setUsage(usage).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-            tts.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f) }, id)
+            val params = Bundle().apply {
+                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+                putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, streamType)
+            }
+            tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, id)
             latch.await(15, TimeUnit.SECONDS)
         } finally {
             if (changed) runCatching { am.setStreamVolume(streamType, savedVol, 0) }
