@@ -33,9 +33,16 @@ object AdvancedTextProcessor {
         if (prefs.getBlacklistWords().any { combined.contains(it, ignoreCase = true) }) return null
         if (prefs.hideOtpMessages && otpRegex.containsMatchIn(combined)) return null
 
+        val regexSkip = prefs.customRegexSkip.trim()
+        if (regexSkip.isNotEmpty()) {
+            val matched = runCatching { Regex(regexSkip, RegexOption.IGNORE_CASE).containsMatchIn(combined) }.getOrDefault(false)
+            if (matched) return null
+        }
+
         val effectiveMode = when {
             prefs.privacyOnLockScreen && isScreenLocked -> ReadMode.TITLE_ONLY
             prefs.activeProfile == SmartProfile.RIDING -> ReadMode.TITLE_ONLY
+            prefs.activeProfile == SmartProfile.STUDY -> ReadMode.SMART_SUMMARY
             else -> prefs.readMode
         }
 
@@ -76,6 +83,10 @@ object AdvancedTextProcessor {
 
         var finalSpeech = when (effectiveMode) {
             ReadMode.TITLE_ONLY -> header
+            ReadMode.SMART_SUMMARY -> {
+                val shortBody = body.substringBefore(".").substringBefore("।").take(90).trim()
+                if (shortBody.isNotBlank() && !shortBody.equals(middleName, ignoreCase = true)) "$header। $shortBody" else header
+            }
             ReadMode.FULL_MESSAGE -> {
                 if (body.isNotBlank() && !body.equals(middleName, ignoreCase = true)) "$header। $body" else header
             }
