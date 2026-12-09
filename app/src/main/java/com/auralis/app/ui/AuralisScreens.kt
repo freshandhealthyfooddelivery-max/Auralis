@@ -41,6 +41,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import com.auralis.app.data.*
 import com.auralis.app.engine.*
 import com.auralis.app.receiver.AuralisDeviceAdminReceiver
@@ -67,11 +70,32 @@ fun HomeDashboardScreen(
     var activeProfile by remember { mutableStateOf(prefs.activeProfile) }
     var pauseStatus by remember { mutableStateOf(prefs.pausedUntilMs > System.currentTimeMillis()) }
 
-    val isNotifGranted = isNotificationAccessGranted(context)
     val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-    val isBatteryExempt = pm.isIgnoringBatteryOptimizations(context.packageName)
+    var isNotifGranted by remember { mutableStateOf(isNotificationAccessGranted(context)) }
+    var isBatteryExempt by remember { mutableStateOf(pm.isIgnoringBatteryOptimizations(context.packageName)) }
+    var isPhoneGranted by remember {
+        mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED)
+    }
+    var diagMsg by remember { mutableStateOf(prefs.lastDiagnosticMsg) }
+    var spokenCount by remember { mutableIntStateOf(prefs.getTotalSpokenCount()) }
+
+    val lifecycleOwner = context as? LifecycleOwner
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isNotifGranted = isNotificationAccessGranted(context)
+                isBatteryExempt = pm.isIgnoringBatteryOptimizations(context.packageName)
+                isPhoneGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+                diagMsg = prefs.lastDiagnosticMsg
+                spokenCount = prefs.getTotalSpokenCount()
+            }
+        }
+        lifecycleOwner?.lifecycle?.addObserver(observer)
+        onDispose { lifecycleOwner?.lifecycle?.removeObserver(observer) }
+    }
 
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        isPhoneGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
         Toast.makeText(context, tr(isBn, "পারমিশন আপডেট হয়েছে", "Permissions updated"), Toast.LENGTH_SHORT).show()
     }
 
@@ -105,7 +129,7 @@ fun HomeDashboardScreen(
         item {
             LuxuryGlassCard(palette = palette) {
                 AuralisPowerOrb(
-                    isActive = masterOn,
+                    isActive = masterOn && isNotifGranted,
                     palette = palette,
                     onClick = {
                         masterOn = !masterOn
@@ -124,15 +148,38 @@ fun HomeDashboardScreen(
                 )
                 Spacer(Modifier.height(10.dp))
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                    if (!isNotifGranted) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0x33EF4444))
+                                .border(1.dp, Color(0xFFEF4444), RoundedCornerShape(12.dp))
+                                .clickable { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(Icons.Rounded.Warning, null, tint = Color(0xFFFCA5A5), modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                tr(isBn, "Notification Access বন্ধ! চালু করতে এখানে চাপুন", "Notification Access OFF! Tap here to enable"),
+                                color = Color(0xFFFEE2E2), fontWeight = FontWeight.Bold, fontSize = 12.sp
+                            )
+                        }
+                    } else {
+                        Text(
+                            if (masterOn) tr(isBn, "অমর ২৪/৭ ও ব্রডকাস্ট অডিও সচল", "24/7 Immortal & Broadcast Audio Active")
+                            else tr(isBn, "ইঞ্জিন বন্ধ (চালু করতে অরবে চাপুন)", "Engine Standby (Tap Orb to Start)"),
+                            color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(diagMsg, color = palette.emerald, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(Modifier.height(3.dp))
                     Text(
-                        if (masterOn) tr(isBn, "অমর ২৪/৭ ও ব্রডকাস্ট অডিও সচল", "24/7 Immortal & Broadcast Audio Active")
-                        else tr(isBn, "ইঞ্জিন বন্ধ (চালু করতে অরবে চাপুন)", "Engine Standby (Tap Orb to Start)"),
-                        color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        tr(isBn, "ভলিউম: ${prefs.independentVolumePct}% • পঠিত: ${prefs.getTotalSpokenCount()} • NAHIM",
-                            "Vol: ${prefs.independentVolumePct}% • Spoken: ${prefs.getTotalSpokenCount()} • NAHIM"),
+                        tr(isBn, "ভলিউম: ${prefs.independentVolumePct}% • পঠিত: $spokenCount • NAHIM",
+                            "Vol: ${prefs.independentVolumePct}% • Spoken: $spokenCount • NAHIM"),
                         color = palette.textSecondary, fontSize = 11.sp
                     )
                 }
@@ -201,6 +248,7 @@ fun HomeDashboardScreen(
                             StudioChimeEngine.playChime(prefs.chimeStyle, prefs.useAlarmChannelInSilent)
                             tts?.setSpeechRate(prefs.speechRate)
                             tts?.setPitch(prefs.speechPitch)
+                            Toast.makeText(context, tr(isBn, "সাউন্ড টেস্ট চালু হচ্ছে...", "Playing Sound Test..."), Toast.LENGTH_SHORT).show()
                             MasterAudioPipeline.speak(
                                 context = context,
                                 tts = tts,
@@ -257,8 +305,8 @@ fun HomeDashboardScreen(
                 HorizontalDivider(color = palette.glassBorder, modifier = Modifier.padding(vertical = 6.dp))
                 HealthItemRow(
                     tr(isBn, "৫. কলার নাম ও কল পারমিশন", "5. Caller ID & Phone State"),
-                    ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED,
-                    palette, tr(isBn, "দিন", "Grant")
+                    isPhoneGranted,
+                    palette, tr(isBn, if (isPhoneGranted) "সচল" else "দিন", if (isPhoneGranted) "Active" else "Grant")
                 ) {
                     val perms = mutableListOf(Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CONTACTS)
                     if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -460,7 +508,6 @@ fun TemplateAndVoiceStudioScreen(prefs: AuralisPrefs, palette: AuralisPalette, i
         contentPadding = PaddingValues(top = 14.dp, bottom = 108.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // ৩০০% ব্রডকাস্ট ভলিউম ও স্টুডিও DSP কন্ট্রোল (সবার উপরে)
         item {
             NahimSignatureHeader(tr(isBn, "300% ব্রডকাস্ট ভলিউম ও ক্লিয়ার সাউন্ড", "300% Broadcast Volume & Clarity"), palette, isBn)
             LuxuryGlassCard(palette = palette) {
@@ -476,7 +523,7 @@ fun TemplateAndVoiceStudioScreen(prefs: AuralisPrefs, palette: AuralisPalette, i
                 )
 
                 Text(
-                    tr(isBn, "হার্ডওয়্যার প্রি-অ্যাম্প বুস্ট (Pre-Amp): +$preAmpDb dB", "Hardware Pre-Amp Boost: +$preAmpDb dB"),
+                    tr(isBn, "হার্ডওয়্যার প্রি-অ্যাম্প বুস্ট (Pre-Amp): +$preAmpDb dB", "DSP Pre-Amp Boost: +$preAmpDb dB"),
                     color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold
                 )
                 Slider(
@@ -578,6 +625,7 @@ fun TemplateAndVoiceStudioScreen(prefs: AuralisPrefs, palette: AuralisPalette, i
                             StudioChimeEngine.playChime(prefs.chimeStyle, prefs.useAlarmChannelInSilent)
                             tts?.setSpeechRate(prefs.speechRate)
                             tts?.setPitch(prefs.speechPitch)
+                            Toast.makeText(context, tr(isBn, "প্রিভিউ চালু হচ্ছে...", "Playing Preview..."), Toast.LENGTH_SHORT).show()
                             MasterAudioPipeline.speak(context = context, tts = tts, text = res.text, prefs = prefs)
                         }
                     },
@@ -597,7 +645,7 @@ fun TemplateAndVoiceStudioScreen(prefs: AuralisPrefs, palette: AuralisPalette, i
                 LuxuryToggleRow(tr(isBn, "ফোনের মেইন সিস্টেম ভয়েস ব্যবহার", "Use Phone Main System Voice"), tr(isBn, "মোবাইলে সেট করা মেইন ভয়েসই বাজবে", "Matches your System TTS voice"), sysVoice, palette) {
                     sysVoice = it; prefs.useSystemDefaultVoice = it
                 }
-                LuxuryToggleRow(tr(isBn, "অটো বাংলা/ইংলিশ ভয়েস সুইচ", "Auto Bangla/English Switch"), tr(isBn, "সিস্টেম ভয়েস অফ থাকলে স্ক্রিপ্ট বুঝে বদলাবে", "Auto locale switch by text"), autoBilingual, palette) {
+                LuxuryToggleRow(tr(isBn, "অটো বাংলা/ইংলিশ ভয়েস সুইচ", "Auto Bangla/English Switch"), tr(isBn, "বাংলা লেখা পেলে অটো বাংলা ভয়েস ব্যবহার করবে", "Auto locale switch for Bangla & English"), autoBilingual, palette) {
                     autoBilingual = it; prefs.autoBilingualVoice = it
                 }
                 LuxuryToggleRow(tr(isBn, "বড় মেসেজে স্মার্ট গতি", "Adaptive Speed for Long Texts"), tr(isBn, "লম্বা মেসেজ হলে সামান্য দ্রুত পড়বে", "Slightly faster on long messages"), adaptiveSpeed, palette) {
