@@ -2,12 +2,14 @@ package com.auralis.app.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.auralis.app.engine.ChimeStyle
 import org.json.JSONArray
 import org.json.JSONObject
 
 enum class SmartProfile { NORMAL, OFFICE, RIDING, NIGHT }
 enum class ReadMode { TITLE_ONLY, FULL_MESSAGE }
 enum class MediaBehavior { DUCK, PAUSE, IGNORE }
+enum class LuxuryTheme { SAPPHIRE_AURORA, EMERALD_PULSE, ROYAL_AMETHYST, ROSE_GOLD }
 
 class AuralisPrefs(context: Context) {
     companion object {
@@ -25,20 +27,38 @@ class AuralisPrefs(context: Context) {
         get() = sp.getString("app_lang", "bn") ?: "bn"
         set(v) = sp.edit().putString("app_lang", v).apply()
 
+    var luxuryTheme: LuxuryTheme
+        get() = runCatching {
+            LuxuryTheme.valueOf(sp.getString("luxury_theme", LuxuryTheme.SAPPHIRE_AURORA.name) ?: LuxuryTheme.SAPPHIRE_AURORA.name)
+        }.getOrDefault(LuxuryTheme.SAPPHIRE_AURORA)
+        set(v) = sp.edit().putString("luxury_theme", v.name).apply()
+
+    var biometricLockEnabled: Boolean
+        get() = sp.getBoolean("biometric_lock", false)
+        set(v) = sp.edit().putBoolean("biometric_lock", v).apply()
+
+    var hapticFeedbackEnabled: Boolean
+        get() = sp.getBoolean("haptic_feedback", true)
+        set(v) = sp.edit().putBoolean("haptic_feedback", v).apply()
+
     var activeProfile: SmartProfile
-        get() = SmartProfile.valueOf(sp.getString("active_profile", SmartProfile.NORMAL.name) ?: SmartProfile.NORMAL.name)
+        get() = runCatching {
+            SmartProfile.valueOf(sp.getString("active_profile", SmartProfile.NORMAL.name) ?: SmartProfile.NORMAL.name)
+        }.getOrDefault(SmartProfile.NORMAL)
         set(v) = sp.edit().putString("active_profile", v.name).apply()
 
     var readMode: ReadMode
-        get() = ReadMode.valueOf(sp.getString("read_mode", ReadMode.FULL_MESSAGE.name) ?: ReadMode.FULL_MESSAGE.name)
+        get() = runCatching {
+            ReadMode.valueOf(sp.getString("read_mode", ReadMode.FULL_MESSAGE.name) ?: ReadMode.FULL_MESSAGE.name)
+        }.getOrDefault(ReadMode.FULL_MESSAGE)
         set(v) = sp.edit().putString("read_mode", v.name).apply()
 
     var globalPart1: String
-        get() = sp.getString("tpl_part1_global", "Message from the") ?: "Message from the"
+        get() = sp.getString("tpl_part1_global", "Notification from") ?: "Notification from"
         set(v) = sp.edit().putString("tpl_part1_global", v).apply()
 
     var globalPart2: String
-        get() = sp.getString("tpl_part2_global", "you can read it or ignore") ?: "you can read it or ignore"
+        get() = sp.getString("tpl_part2_global", "") ?: ""
         set(v) = sp.edit().putString("tpl_part2_global", v).apply()
 
     fun getPart1ForApp(pkg: String): String = sp.getString("tpl_part1_$pkg", null) ?: globalPart1
@@ -64,19 +84,23 @@ class AuralisPrefs(context: Context) {
         set(v) = sp.edit().putFloat("speech_pitch", v).apply()
 
     var mediaBehavior: MediaBehavior
-        get() = MediaBehavior.valueOf(sp.getString("media_behavior", MediaBehavior.DUCK.name) ?: MediaBehavior.DUCK.name)
+        get() = runCatching {
+            MediaBehavior.valueOf(sp.getString("media_behavior", MediaBehavior.DUCK.name) ?: MediaBehavior.DUCK.name)
+        }.getOrDefault(MediaBehavior.DUCK)
         set(v) = sp.edit().putString("media_behavior", v.name).apply()
 
     var loudnessBoostDb: Int
         get() = sp.getInt("loudness_boost", 350)
         set(v) = sp.edit().putInt("loudness_boost", v).apply()
 
-    var preSpeechChime: Boolean
-        get() = sp.getBoolean("pre_speech_chime", false)
-        set(v) = sp.edit().putBoolean("pre_speech_chime", v).apply()
+    var chimeStyle: ChimeStyle
+        get() = runCatching {
+            ChimeStyle.valueOf(sp.getString("chime_style", ChimeStyle.CRYSTAL_AURORA.name) ?: ChimeStyle.CRYSTAL_AURORA.name)
+        }.getOrDefault(ChimeStyle.CRYSTAL_AURORA)
+        set(v) = sp.edit().putString("chime_style", v.name).apply()
 
     var delayBeforeSpeakMs: Long
-        get() = sp.getLong("delay_speak_ms", 200L)
+        get() = sp.getLong("delay_speak_ms", 260L)
         set(v) = sp.edit().putLong("delay_speak_ms", v).apply()
 
     var useAlarmChannelInSilent: Boolean
@@ -206,7 +230,7 @@ class AuralisPrefs(context: Context) {
     fun getBlacklistWords(): List<String> = blacklistWordsRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
 
     fun getPronunciationMap(): MutableMap<String, String> {
-        val raw = sp.getString("pronunciation_dict", """{"GP":"Grameenphone","৳":"Taka","Tk":"Taka"}""") ?: "{}"
+        val raw = sp.getString("pronunciation_dict", """{"৳":"Taka","Tk":"Taka"}""") ?: "{}"
         val map = mutableMapOf<String, String>()
         runCatching {
             val obj = JSONObject(raw)
@@ -277,6 +301,8 @@ class AuralisPrefs(context: Context) {
         obj.put("globalPart1", globalPart1)
         obj.put("globalPart2", globalPart2)
         obj.put("readMode", readMode.name)
+        obj.put("luxuryTheme", luxuryTheme.name)
+        obj.put("chimeStyle", chimeStyle.name)
         obj.put("speechRate", speechRate.toDouble())
         obj.put("speechPitch", speechPitch.toDouble())
         obj.put("pronunciation", sp.getString("pronunciation_dict", "{}"))
@@ -290,6 +316,8 @@ class AuralisPrefs(context: Context) {
         if (obj.has("globalPart1")) globalPart1 = obj.getString("globalPart1")
         if (obj.has("globalPart2")) globalPart2 = obj.getString("globalPart2")
         if (obj.has("readMode")) readMode = ReadMode.valueOf(obj.getString("readMode"))
+        if (obj.has("luxuryTheme")) luxuryTheme = LuxuryTheme.valueOf(obj.getString("luxuryTheme"))
+        if (obj.has("chimeStyle")) chimeStyle = ChimeStyle.valueOf(obj.getString("chimeStyle"))
         if (obj.has("speechRate")) speechRate = obj.getDouble("speechRate").toFloat()
         if (obj.has("speechPitch")) speechPitch = obj.getDouble("speechPitch").toFloat()
         if (obj.has("pronunciation")) sp.edit().putString("pronunciation_dict", obj.getString("pronunciation")).apply()
