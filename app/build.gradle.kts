@@ -17,15 +17,24 @@ android {
         applicationId = "com.auralis.app"
         minSdk = 30
         targetSdk = 37
-        versionCode = 2
-        versionName = "2.0.0-NAHIM"
+        versionCode = 3
+        versionName = "3.0.0-NAHIM"
+    }
+
+    signingConfigs {
+        create("nahimRelease") {
+            storeFile = file("nahim-release.jks")
+            storePassword = System.getenv("KEYSTORE_PASS") ?: "AuralisNahim2026!"
+            keyAlias = "auralis_nahim"
+            keyPassword = System.getenv("KEY_PASS") ?: "AuralisNahim2026!"
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("nahimRelease")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
