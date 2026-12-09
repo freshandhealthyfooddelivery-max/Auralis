@@ -54,11 +54,16 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
 
     private var tts: TextToSpeech? = null
     @Volatile private var isTtsReady = false
+    @Volatile private var isTtsInitializing = false
+    private var ttsInitStartedAtMs = 0L
+    private var defaultSystemLocale: Locale = Locale.getDefault()
+
     private val pendingSpeech = mutableListOf<Pair<String, Boolean>>()
     private val pendingLock = Any()
 
     private var wakeLock: PowerManager.WakeLock? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var monitorsRegistered = false
 
     private val lastAppSpokenTime = ConcurrentHashMap<String, Long>()
     private val lastAppHash = ConcurrentHashMap<String, Int>()
@@ -113,7 +118,8 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         telephonyManager = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
 
-        initTtsEngine()
+        initTtsEngine(force = true)
+        ensureSystemMonitorsRegistered()
 
         HealthWatchdogWorker.schedule(applicationContext)
         if (prefs.masterSwitch) {
@@ -125,10 +131,34 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         }
     }
 
-    private fun initTtsEngine() {
+    private fun initTtsEngine(force: Boolean = false) {
+        val now = SystemClock.elapsedRealtime()
+        if (!force && isTtsInitializing && (now - ttsInitStartedAtMs) < 5000L) return
+        isTtsInitializing = true
+        ttsInitStartedAtMs = now
         isTtsReady = false
         runCatching { tts?.shutdown() }
         tts = TextToSpeech(applicationContext, this)
+    }
+
+    private fun ensureSystemMonitorsRegistered() {
+        if (monitorsRegistered) return
+        monitorsRegistered = true
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_TIME_TICK)
+            addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(systemEventsReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(systemEventsReceiver, filter)
+        }
+        runCatching { connectivityManager.registerDefaultNetworkCallback(networkCallback) }
+        registerCallMonitor()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -164,32 +194,20 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        prefs.lastDiagnosticMsg = "Listener Connected • Ready"
+        ensureSystemMonitorsRegistered()
         HealthWatchdogWorker.schedule(applicationContext)
         if (prefs.masterSwitch) {
             ImmortalKeepAliveService.start(applicationContext)
         }
-
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_BATTERY_CHANGED)
-            addAction(Intent.ACTION_POWER_CONNECTED)
-            addAction(Intent.ACTION_POWER_DISCONNECTED)
-            addAction(Intent.ACTION_USER_PRESENT)
-            addAction(Intent.ACTION_TIME_TICK)
-            addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
+        if (!isTtsReady && !isTtsInitializing) {
+            initTtsEngine(force = false)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(systemEventsReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            registerReceiver(systemEventsReceiver, filter)
-        }
-        runCatching { connectivityManager.registerDefaultNetworkCallback(networkCallback) }
-        registerCallMonitor()
         if (prefs.antiTheftMotionGuardArmed) startMotionGuardSensor()
     }
 
     override fun onListenerDisconnected() {
-        runCatching { unregisterReceiver(systemEventsReceiver) }
-        runCatching { connectivityManager.unregisterNetworkCallback(networkCallback) }
+        prefs.lastDiagnosticMsg = "Listener Reconnecting..."
         stopAllSensors()
         super.onListenerDisconnected()
         if (prefs.masterSwitch) {
@@ -207,14 +225,23 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
     }
 
     override fun onInit(status: Int) {
+        isTtsInitializing = false
         if (status == TextToSpeech.SUCCESS) {
             isTtsReady = true
+            defaultSystemLocale = tts?.voice?.locale ?: Locale.getDefault()
+            if (tts?.language == null) {
+                runCatching { tts?.language = defaultSystemLocale }
+            }
+            prefs.lastDiagnosticMsg = "Listener & Voice Engine Ready"
             val queued = synchronized(pendingLock) {
                 val copy = pendingSpeech.toList()
                 pendingSpeech.clear()
                 copy
             }
             queued.forEach { (txt, bn) -> enqueueSpeech(txt, bn) }
+        } else {
+            isTtsReady = false
+            prefs.lastDiagnosticMsg = "TTS Init Failed ($status) — Check Phone TTS"
         }
     }
 
@@ -226,14 +253,10 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
 
         val notification = sbn.notification
         if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
+        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
         if (prefs.getBlockedApps().contains(sbn.packageName)) return
 
-        val extras = notification.extras
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim() ?: ""
-        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()
-        val normalText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()
-        val body = bigText?.takeIf { it.isNotEmpty() } ?: normalText ?: ""
-        val convoTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim()
+        val (title, body, convoTitle) = extractNotificationContent(notification)
         if (title.isEmpty() && body.isEmpty()) return
 
         val contentHash = "$title|$body".hashCode()
@@ -271,17 +294,31 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         if (!processed.isUrgentVip) {
             if (isQuietHoursActive() || prefs.activeProfile == SmartProfile.NIGHT) {
                 missedNightBuffer.add("$appName: $title")
+                prefs.lastDiagnosticMsg = "Muted: Quiet Hours"
                 return
             }
-            if (prefs.respectSystemDnd && isSystemDndActive()) return
-            if (prefs.muteWhenScreenOn && powerManager.isInteractive) return
-            if (prefs.headphoneOnlyMode && !isHeadsetOrBluetoothConnected()) return
-            if (prefs.speakingOnlyWhenCharging && !isPhoneCharging()) return
+            if (prefs.respectSystemDnd && isSystemDndActive()) {
+                prefs.lastDiagnosticMsg = "Muted: Phone DND Active"
+                return
+            }
+            if (prefs.muteWhenScreenOn && powerManager.isInteractive) {
+                prefs.lastDiagnosticMsg = "Muted: Screen On Mode"
+                return
+            }
+            if (prefs.headphoneOnlyMode && !isHeadsetOrBluetoothConnected()) {
+                prefs.lastDiagnosticMsg = "Muted: Waiting Headset/BT"
+                return
+            }
+            if (prefs.speakingOnlyWhenCharging && !isPhoneCharging()) {
+                prefs.lastDiagnosticMsg = "Muted: Waiting Charger"
+                return
+            }
         }
 
         lastAppSpokenTime[sbn.packageName] = now
         lastAppHash[sbn.packageName] = contentHash
         prefs.appendOfflineLog(appName, title, processed.text)
+        prefs.lastDiagnosticMsg = "Last Spoken: $appName"
         AuralisWidgetProvider.refreshAll(applicationContext)
 
         val repeatCount = if (processed.isUrgentVip) prefs.repeatUrgentCount.coerceIn(1, 3) else 1
@@ -295,12 +332,36 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         }, finalDelay)
     }
 
+    private fun extractNotificationContent(notification: Notification): Triple<String, String, String?> {
+        val extras = notification.extras
+        var title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim() ?: ""
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()
+        val normalText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()
+        val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim()
+        var body = bigText?.takeIf { it.isNotEmpty() } ?: normalText ?: subText ?: ""
+        val convoTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim()
+
+        // WhatsApp / Messenger / Telegram MessagingStyle থেকে আসল মেসেজ বের করা
+        @Suppress("DEPRECATION")
+        val msgArray = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+        if (!msgArray.isNullOrEmpty()) {
+            val lastBundle = msgArray.lastOrNull() as? Bundle
+            val msgText = lastBundle?.getCharSequence("text")?.toString()?.trim()
+            val msgSender = lastBundle?.getCharSequence("sender")?.toString()?.trim()
+            if (!msgText.isNullOrBlank()) body = msgText
+            if (!msgSender.isNullOrBlank() && title.isBlank()) title = msgSender
+        }
+        return Triple(title, body, convoTitle)
+    }
+
     private fun enqueueSpeech(text: String, isBangla: Boolean) {
         if (!isTtsReady || tts == null) {
             synchronized(pendingLock) {
                 if (pendingSpeech.size < 10) pendingSpeech.add(text to isBangla)
             }
-            initTtsEngine()
+            if (!isTtsInitializing) {
+                initTtsEngine(force = false)
+            }
             return
         }
         acquireWakeLock()
@@ -316,17 +377,27 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
                 releaseWakeLock()
                 return@postDelayed
             }
-            if (!prefs.useSystemDefaultVoice && prefs.autoBilingualVoice) {
-                tts?.language = if (isBangla) Locale("bn", "BD") else Locale.ENGLISH
-            }
 
-            val rate = if (prefs.adaptiveSpeedLongText && text.length > 140) {
-                (prefs.speechRate + 0.12f).coerceAtMost(2.0f)
-            } else {
-                prefs.speechRate
+            val engine = tts
+            if (engine != null) {
+                val bnLocale = Locale.forLanguageTag("bn-BD")
+                if (isBangla && (prefs.autoBilingualVoice || defaultSystemLocale.language != "bn")) {
+                    val avail = engine.isLanguageAvailable(bnLocale)
+                    if (avail >= TextToSpeech.LANG_AVAILABLE) {
+                        engine.language = bnLocale
+                    }
+                } else if (!isBangla) {
+                    engine.language = if (defaultSystemLocale.language == "bn" && prefs.autoBilingualVoice) Locale.ENGLISH else defaultSystemLocale
+                }
+
+                val rate = if (prefs.adaptiveSpeedLongText && text.length > 140) {
+                    (prefs.speechRate + 0.12f).coerceAtMost(2.0f)
+                } else {
+                    prefs.speechRate
+                }
+                engine.setSpeechRate(rate)
+                engine.setPitch(prefs.speechPitch)
             }
-            tts?.setSpeechRate(rate)
-            tts?.setPitch(prefs.speechPitch)
 
             val naturalText = if (prefs.naturalPunctuationPauses) {
                 text.replace("। ", ". ").replace(", ", ", ")
@@ -334,7 +405,7 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
 
             MasterAudioPipeline.speak(
                 context = applicationContext,
-                tts = tts,
+                tts = engine,
                 text = naturalText,
                 prefs = prefs,
                 onStart = {
@@ -578,6 +649,11 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
     }
 
     override fun onDestroy() {
+        if (monitorsRegistered) {
+            runCatching { unregisterReceiver(systemEventsReceiver) }
+            runCatching { connectivityManager.unregisterNetworkCallback(networkCallback) }
+            monitorsRegistered = false
+        }
         MasterAudioPipeline.stopAll(tts)
         tts?.shutdown()
         finishSpeechCleanup()
