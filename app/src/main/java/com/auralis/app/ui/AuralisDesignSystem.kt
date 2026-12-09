@@ -1,5 +1,7 @@
 package com.auralis.app.ui
 
+import android.graphics.Matrix
+import android.graphics.Path as AndroidPath
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
@@ -32,6 +34,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.graphics.shapes.CornerRounding
+import androidx.graphics.shapes.Morph
+import androidx.graphics.shapes.RoundedPolygon
+import androidx.graphics.shapes.circle
+import androidx.graphics.shapes.star
+import androidx.graphics.shapes.toPath
 import com.auralis.app.data.LuxuryTheme
 import kotlin.math.PI
 import kotlin.math.sin
@@ -222,12 +230,12 @@ fun AuralisPowerOrb(
     val inf = rememberInfiniteTransition(label = "orb")
     val pulse by inf.animateFloat(
         initialValue = 0f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(2200, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        animationSpec = infiniteRepeatable(tween(2400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "pulse"
     )
     val rot by inf.animateFloat(
         initialValue = 0f, targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(8000, easing = LinearEasing)),
+        animationSpec = infiniteRepeatable(tween(11000, easing = LinearEasing)),
         label = "orbRot"
     )
     val wavePhase by inf.animateFloat(
@@ -237,10 +245,23 @@ fun AuralisPowerOrb(
     )
     val mainCol by animateColorAsState(if (isActive) palette.primary else Color(0xFF475569), label = "col")
 
+    // Graphics Shapes 1.1.0: Circle <-> 12-Point Rounded Star Morph
+    val morph = remember {
+        val circlePoly = RoundedPolygon.circle(numVertices = 12)
+        val starPoly = RoundedPolygon.star(
+            numVerticesPerRadius = 12,
+            innerRadius = 0.86f,
+            rounding = CornerRounding(0.24f)
+        )
+        Morph(circlePoly, starPoly)
+    }
+    val androidPath = remember { AndroidPath() }
+    val matrix = remember { Matrix() }
+
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
-                .size(164.dp)
+                .size(172.dp)
                 .clip(CircleShape)
                 .clickable {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -255,43 +276,48 @@ fun AuralisPowerOrb(
                 if (isActive) {
                     drawCircle(
                         brush = Brush.radialGradient(
-                            colors = listOf(palette.primary.copy(alpha = 0.35f - 0.12f * pulse), Color.Transparent),
+                            colors = listOf(palette.primary.copy(alpha = 0.36f - 0.14f * pulse), Color.Transparent),
                             center = center,
-                            radius = (s * (0.45f + 0.05f * pulse)).coerceAtLeast(1f)
+                            radius = (s * (0.46f + 0.04f * pulse)).coerceAtLeast(1f)
                         ),
-                        radius = s * (0.45f + 0.05f * pulse),
+                        radius = s * (0.46f + 0.04f * pulse),
                         center = center
                     )
-                    rotate(degrees = rot, pivot = center) {
-                        drawArc(
-                            brush = Brush.sweepGradient(listOf(palette.primary, palette.secondary, palette.tertiary, Color.Transparent, palette.primary)),
-                            startAngle = 0f,
-                            sweepAngle = 290f,
-                            useCenter = false,
-                            topLeft = Offset(s * 0.11f, s * 0.11f),
-                            size = Size(s * 0.78f, s * 0.78f),
-                            style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
-                        )
-                    }
-                } else {
-                    drawCircle(color = Color(0xFF334155), radius = s * 0.38f, style = Stroke(width = 2.dp.toPx()))
                 }
 
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(mainCol.copy(alpha = 0.24f), palette.bgDeep.copy(alpha = 0.95f)),
-                        center = Offset(center.x, center.y - s * 0.08f),
-                        radius = (s * 0.34f).coerceAtLeast(1f)
-                    ),
-                    radius = s * 0.34f,
-                    center = center
-                )
+                val morphProgress = if (isActive) 0.25f + 0.75f * pulse else 0f
+                androidPath.rewind()
+                morph.toPath(morphProgress, androidPath)
+                matrix.reset()
+                matrix.setScale(s * 0.37f, s * 0.37f)
+                matrix.postTranslate(center.x, center.y)
+                androidPath.transform(matrix)
+                val composeMorphPath = androidPath.asComposePath()
+
+                rotate(degrees = if (isActive) rot else 0f, pivot = center) {
+                    drawPath(
+                        path = composeMorphPath,
+                        brush = Brush.radialGradient(
+                            colors = listOf(mainCol.copy(alpha = 0.26f), palette.bgDeep.copy(alpha = 0.94f)),
+                            center = Offset(center.x, center.y - s * 0.06f),
+                            radius = (s * 0.38f).coerceAtLeast(1f)
+                        )
+                    )
+                    drawPath(
+                        path = composeMorphPath,
+                        brush = Brush.sweepGradient(
+                            if (isActive) listOf(palette.primary, palette.secondary, palette.tertiary, palette.primary)
+                            else listOf(Color(0xFF334155), Color(0xFF475569), Color(0xFF334155))
+                        ),
+                        style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                }
             }
 
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(Icons.Rounded.PowerSettingsNew, null, tint = if (isActive) Color.White else palette.textSecondary, modifier = Modifier.size(42.dp))
                 Spacer(Modifier.height(2.dp))
-                Text(if (isActive) "IMMORTAL" else "STANDBY", color = mainCol, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.4.sp)
+                Text(if (isActive) "APEX ON" else "STANDBY", color = mainCol, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.4.sp)
             }
         }
 
@@ -446,29 +472,21 @@ fun LuxuryToggleRow(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun AnalyticsProgressBar(label: String, count: Int, maxCount: Int, palette: AuralisPalette) {
-    val ratio = (count.toFloat() / maxCount.coerceAtLeast(1)).coerceIn(0.05f, 1f)
-    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+    val ratio = (count.toFloat() / maxCount.coerceAtLeast(1)).coerceIn(0.08f, 1f)
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(label, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             Text("$count", color = palette.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
-        Spacer(Modifier.height(3.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(50))
-                .background(palette.glassBorder)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(ratio)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(50))
-                    .background(Brush.horizontalGradient(listOf(palette.primary, palette.secondary)))
-            )
-        }
+        Spacer(Modifier.height(4.dp))
+        LinearWavyProgressIndicator(
+            progress = { ratio },
+            modifier = Modifier.fillMaxWidth().height(10.dp),
+            color = palette.primary,
+            trackColor = palette.glassBorder
+        )
     }
 }
