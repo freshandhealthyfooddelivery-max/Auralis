@@ -12,8 +12,8 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
-import android.media.*
-import android.media.audiofx.LoudnessEnhancer
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
@@ -22,7 +22,6 @@ import android.provider.ContactsContract
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
@@ -30,13 +29,16 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.auralis.app.R
 import com.auralis.app.data.AuralisPrefs
-import com.auralis.app.data.MediaBehavior
 import com.auralis.app.data.SmartProfile
 import com.auralis.app.engine.AdvancedTextProcessor
 import com.auralis.app.engine.ChimeStyle
+import com.auralis.app.engine.MasterAudioPipeline
 import com.auralis.app.engine.StudioChimeEngine
 import com.auralis.app.security.AntiTheftManager
+import com.auralis.app.widget.AuralisWidgetProvider
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.sqrt
@@ -55,9 +57,6 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
     private val pendingSpeech = mutableListOf<Pair<String, Boolean>>()
     private val pendingLock = Any()
 
-    private var ttsSessionId: Int = 0
-    private var loudnessEnhancer: LoudnessEnhancer? = null
-    private var focusRequest: AudioFocusRequest? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -70,8 +69,8 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
     private var announcedFullPct = false
     private var announcedOverheat = false
     private var announcedCold = false
-    private var isSpeakingNow = false
-    private var isCallActive = false
+    @Volatile private var isSpeakingNow = false
+    @Volatile private var isCallActive = false
     private var wasRinging = false
     private var lastCallerName: String? = null
     private var lastShakeTime = 0L
@@ -89,7 +88,7 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
                         speakSystemAlert("Charger disconnected")
                     }
                 }
-                Intent.ACTION_USER_PRESENT -> deliverMorningCatchUpIfReady()
+                Intent.ACTION_USER_PRESENT -> deliverMorningBriefingIfReady()
                 Intent.ACTION_TIME_TICK -> checkHourlyTimeChime()
                 AudioManager.RINGER_MODE_CHANGED_ACTION -> handleRingerModeChange()
             }
@@ -114,7 +113,6 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         telephonyManager = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
 
-        ttsSessionId = audioManager.generateAudioSessionId()
         initTtsEngine()
 
         HealthWatchdogWorker.schedule(applicationContext)
@@ -160,11 +158,7 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
                 .setPriority(NotificationCompat.PRIORITY_MIN)
                 .setSilent(true)
                 .build()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(701, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-            } else {
-                startForeground(701, n)
-            }
+            startForeground(701, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
         }
     }
 
@@ -215,23 +209,6 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             isTtsReady = true
-            runCatching {
-                loudnessEnhancer?.release()
-                loudnessEnhancer = LoudnessEnhancer(ttsSessionId).apply {
-                    setTargetGain(prefs.loudnessBoostDb)
-                    enabled = prefs.loudnessBoostDb > 0
-                }
-            }
-            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {
-                    isSpeakingNow = true
-                    requestAudioFocusIfNeeded()
-                    if (prefs.shakeToStop || prefs.antiTheftMotionGuardArmed) startAccelerometer()
-                }
-                override fun onDone(utteranceId: String?) { finishSpeechCleanup() }
-                override fun onError(utteranceId: String?) { finishSpeechCleanup() }
-            })
-
             val queued = synchronized(pendingLock) {
                 val copy = pendingSpeech.toList()
                 pendingSpeech.clear()
@@ -267,7 +244,6 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
 
         val appName = getAppLabel(sbn.packageName)
 
-        // বার্স্ট মেসেজ সামারাইজার (৮ সেকেন্ডে ৪+ মেসেজ এলে সংক্ষেপ)
         if (prefs.burstSummarizerEnabled) {
             val times = burstCounterMap.getOrPut(sbn.packageName) { mutableListOf() }
             times.removeAll { now - it > 8_000L }
@@ -306,6 +282,7 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         lastAppSpokenTime[sbn.packageName] = now
         lastAppHash[sbn.packageName] = contentHash
         prefs.appendOfflineLog(appName, title, processed.text)
+        AuralisWidgetProvider.refreshAll(applicationContext)
 
         val repeatCount = if (processed.isUrgentVip) prefs.repeatUrgentCount.coerceIn(1, 3) else 1
         val finalDelay = maxOf(prefs.delayBeforeSpeakMs, prefs.screenOnGraceDelayMs)
@@ -333,7 +310,7 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
             StudioChimeEngine.playChime(chime, prefs.useAlarmChannelInSilent)
         }
 
-        val chimeWait = if (chime != ChimeStyle.OFF) 360L else 20L
+        val chimeWait = if (chime != ChimeStyle.OFF) 340L else 20L
         mainHandler.postDelayed({
             if (!prefs.masterSwitch) {
                 releaseWakeLock()
@@ -350,25 +327,24 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
             }
             tts?.setSpeechRate(rate)
             tts?.setPitch(prefs.speechPitch)
-            runCatching {
-                loudnessEnhancer?.setTargetGain(prefs.loudnessBoostDb)
-                loudnessEnhancer?.enabled = prefs.loudnessBoostDb > 0
-            }
 
-            val usage = if (prefs.useAlarmChannelInSilent) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_ASSISTANT
-            tts?.setAudioAttributes(
-                AudioAttributes.Builder().setUsage(usage).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+            val naturalText = if (prefs.naturalPunctuationPauses) {
+                text.replace("। ", ". ").replace(", ", ", ")
+            } else text
+
+            MasterAudioPipeline.speak(
+                context = applicationContext,
+                tts = tts,
+                text = naturalText,
+                prefs = prefs,
+                onStart = {
+                    isSpeakingNow = true
+                    if (prefs.shakeToStop || prefs.faceDownMute || prefs.antiTheftMotionGuardArmed) {
+                        startAccelerometer()
+                    }
+                },
+                onComplete = { finishSpeechCleanup() }
             )
-            val params = Bundle().apply {
-                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
-                putInt(TextToSpeech.Engine.KEY_PARAM_SESSION_ID, ttsSessionId)
-            }
-            val status = tts?.speak(text, TextToSpeech.QUEUE_ADD, params, System.currentTimeMillis().toString())
-            if (status == TextToSpeech.ERROR) {
-                // ইঞ্জিন স্লিপ হয়ে গেলে অটো-রিস্টার্ট করে আবার বলা
-                synchronized(pendingLock) { pendingSpeech.add(text to isBangla) }
-                initTtsEngine()
-            }
         }, chimeWait)
     }
 
@@ -441,7 +417,7 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
             TelephonyManager.CALL_STATE_OFFHOOK -> {
                 isCallActive = true
                 wasRinging = false
-                tts?.stop()
+                MasterAudioPipeline.stopAll(tts)
                 finishSpeechCleanup()
             }
             TelephonyManager.CALL_STATE_IDLE -> {
@@ -494,7 +470,7 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         }
 
         if (isSpeakingNow && prefs.faceDownMute && z < -8.5f) {
-            tts?.stop()
+            MasterAudioPipeline.stopAll(tts)
             finishSpeechCleanup()
             return
         }
@@ -502,28 +478,16 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         val now = System.currentTimeMillis()
         if (isSpeakingNow && prefs.shakeToStop && gForce > prefs.shakeSensitivity && (now - lastShakeTime) > 800L) {
             lastShakeTime = now
-            tts?.stop()
+            MasterAudioPipeline.stopAll(tts)
             finishSpeechCleanup()
         }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
-    private fun requestAudioFocusIfNeeded() {
-        val behavior = prefs.mediaBehavior
-        if (behavior == MediaBehavior.IGNORE) return
-        val gainType = if (behavior == MediaBehavior.PAUSE) AudioManager.AUDIOFOCUS_GAIN_TRANSIENT else AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
-        val req = AudioFocusRequest.Builder(gainType)
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-            .build()
-        focusRequest = req
-        runCatching { audioManager.requestAudioFocus(req) }
-    }
-
     private fun finishSpeechCleanup() {
         isSpeakingNow = false
         stopAllSensors()
-        focusRequest?.let { runCatching { audioManager.abandonAudioFocusRequest(it) } }
         releaseWakeLock()
     }
 
@@ -564,11 +528,24 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         }
     }
 
-    private fun deliverMorningCatchUpIfReady() {
-        if (missedNightBuffer.isNotEmpty() && !isQuietHoursActive()) {
-            val count = missedNightBuffer.size
-            missedNightBuffer.clear()
-            speakSystemAlert("You had $count missed notifications during quiet hours")
+    private fun deliverMorningBriefingIfReady() {
+        if (!prefs.masterSwitch || isQuietHoursActive()) return
+        val missedCount = missedNightBuffer.size
+        if (missedCount > 0) missedNightBuffer.clear()
+
+        val cal = Calendar.getInstance()
+        val today = cal.get(Calendar.DAY_OF_YEAR)
+        val hr = cal.get(Calendar.HOUR_OF_DAY)
+
+        if (prefs.dailyBriefingEnabled && prefs.lastBriefingDay != today && hr in 5..11) {
+            prefs.lastBriefingDay = today
+            val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+            val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            val timeStr = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date())
+            val missedText = if (missedCount > 0) "You have $missedCount missed notifications." else "No missed notifications."
+            speakSystemAlert("Good morning. Time is $timeStr, battery is $pct percent. $missedText")
+        } else if (missedCount > 0) {
+            speakSystemAlert("You had $missedCount missed notifications during quiet hours")
         }
     }
 
@@ -583,7 +560,7 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
             if (audioManager.ringerMode != AudioManager.RINGER_MODE_SILENT) speakSystemAlert(modeText)
         }
         if (audioManager.ringerMode == AudioManager.RINGER_MODE_SILENT && prefs.activeProfile != SmartProfile.NIGHT) {
-            tts?.stop()
+            MasterAudioPipeline.stopAll(tts)
         }
     }
 
@@ -601,9 +578,8 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
     }
 
     override fun onDestroy() {
-        tts?.stop()
+        MasterAudioPipeline.stopAll(tts)
         tts?.shutdown()
-        runCatching { loudnessEnhancer?.release() }
         finishSpeechCleanup()
         if (prefs.masterSwitch) {
             ImmortalKeepAliveService.scheduleReviveNow(applicationContext, 600L)
