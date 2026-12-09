@@ -39,19 +39,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.FragmentActivity
 import com.auralis.app.data.AuralisPrefs
+import com.auralis.app.engine.MasterAudioPipeline
 import com.auralis.app.service.AuralisListenerService
 import com.auralis.app.service.HealthWatchdogWorker
 import com.auralis.app.service.ImmortalKeepAliveService
 import com.auralis.app.ui.*
+import com.auralis.app.widget.AuralisWidgetProvider
 
 class MainActivity : FragmentActivity(), TextToSpeech.OnInitListener {
 
     private var previewTts: TextToSpeech? = null
     private lateinit var prefs: AuralisPrefs
 
+    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
@@ -61,6 +66,7 @@ class MainActivity : FragmentActivity(), TextToSpeech.OnInitListener {
         previewTts = TextToSpeech(applicationContext, this)
 
         HealthWatchdogWorker.schedule(applicationContext)
+        AuralisWidgetProvider.refreshAll(applicationContext)
         if (prefs.masterSwitch) {
             ImmortalKeepAliveService.start(applicationContext)
             runCatching {
@@ -86,7 +92,7 @@ class MainActivity : FragmentActivity(), TextToSpeech.OnInitListener {
                 }
             }
 
-            MaterialTheme(
+            MaterialExpressiveTheme(
                 colorScheme = darkColorScheme(
                     background = palette.bgDeep,
                     surface = palette.glassSurface,
@@ -94,7 +100,8 @@ class MainActivity : FragmentActivity(), TextToSpeech.OnInitListener {
                     secondary = palette.secondary,
                     onBackground = palette.textPrimary,
                     onSurface = palette.textPrimary
-                )
+                ),
+                motionScheme = MotionScheme.expressive()
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     AuroraMeshBackground(palette = palette)
@@ -189,7 +196,7 @@ class MainActivity : FragmentActivity(), TextToSpeech.OnInitListener {
     override fun onInit(status: Int) {}
 
     override fun onDestroy() {
-        previewTts?.stop()
+        MasterAudioPipeline.stopAll(previewTts)
         previewTts?.shutdown()
         super.onDestroy()
     }
