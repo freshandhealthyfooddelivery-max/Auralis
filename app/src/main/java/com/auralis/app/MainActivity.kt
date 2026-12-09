@@ -1,9 +1,11 @@
 package com.auralis.app
 
+import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
+import android.service.notification.NotificationListenerService
 import android.speech.tts.TextToSpeech
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -41,6 +43,7 @@ import androidx.fragment.app.FragmentActivity
 import com.auralis.app.data.AuralisPrefs
 import com.auralis.app.service.AuralisListenerService
 import com.auralis.app.service.HealthWatchdogWorker
+import com.auralis.app.service.ImmortalKeepAliveService
 import com.auralis.app.ui.*
 
 class MainActivity : FragmentActivity(), TextToSpeech.OnInitListener {
@@ -56,10 +59,18 @@ class MainActivity : FragmentActivity(), TextToSpeech.OnInitListener {
         super.onCreate(savedInstanceState)
         prefs = AuralisPrefs(applicationContext)
         previewTts = TextToSpeech(applicationContext, this)
-        HealthWatchdogWorker.schedule(applicationContext)
 
-        if (prefs.masterSwitch && Build.VERSION.SDK_INT >= 37) {
-            runCatching { startForegroundService(Intent(this, AuralisListenerService::class.java)) }
+        HealthWatchdogWorker.schedule(applicationContext)
+        if (prefs.masterSwitch) {
+            ImmortalKeepAliveService.start(applicationContext)
+            runCatching {
+                NotificationListenerService.requestRebind(
+                    ComponentName(applicationContext, AuralisListenerService::class.java)
+                )
+            }
+            if (Build.VERSION.SDK_INT >= 37) {
+                runCatching { startForegroundService(Intent(this, AuralisListenerService::class.java)) }
+            }
         }
 
         setContent {
@@ -128,7 +139,8 @@ class MainActivity : FragmentActivity(), TextToSpeech.OnInitListener {
                                         )
                                         1 -> TemplateAndVoiceStudioScreen(prefs, palette, isBn, previewTts)
                                         2 -> AppsAndFiltersScreen(prefs, palette, isBn)
-                                        3 -> AllSettingsAndLogsScreen(
+                                        3 -> SecurityVaultScreen(prefs, palette, isBn)
+                                        4 -> AllSettingsAndLogsScreen(
                                             prefs = prefs,
                                             palette = palette,
                                             currentTheme = currentTheme,
@@ -195,14 +207,15 @@ private fun FloatingGlassDock(
         Triple(0, Icons.Rounded.Home, tr(isBn, "হোম", "Home")),
         Triple(1, Icons.Rounded.GraphicEq, tr(isBn, "স্টুডিও", "Studio")),
         Triple(2, Icons.Rounded.Apps, tr(isBn, "অ্যাপস", "Apps")),
-        Triple(3, Icons.Rounded.Tune, tr(isBn, "সেটিংস", "Settings"))
+        Triple(3, Icons.Rounded.Security, tr(isBn, "ভল্ট", "Vault")),
+        Triple(4, Icons.Rounded.Tune, tr(isBn, "সেটিংস", "Settings"))
     )
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(
@@ -215,7 +228,7 @@ private fun FloatingGlassDock(
                     Brush.horizontalGradient(listOf(palette.primary.copy(alpha = 0.4f), palette.secondary.copy(alpha = 0.35f), palette.tertiary.copy(alpha = 0.4f))),
                     RoundedCornerShape(32.dp)
                 )
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -232,13 +245,13 @@ private fun FloatingGlassDock(
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onSelectTab(idx)
                         }
-                        .padding(horizontal = if (selected) 16.dp else 12.dp, vertical = 10.dp),
+                        .padding(horizontal = if (selected) 12.dp else 10.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(icon, label, tint = if (selected) palette.primary else palette.textSecondary, modifier = Modifier.size(22.dp))
+                    Icon(icon, label, tint = if (selected) palette.primary else palette.textSecondary, modifier = Modifier.size(21.dp))
                     if (selected) {
-                        Spacer(Modifier.width(6.dp))
-                        Text(label, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.width(5.dp))
+                        Text(label, color = palette.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
