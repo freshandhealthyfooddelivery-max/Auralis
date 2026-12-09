@@ -17,9 +17,13 @@ class AuralisQuickTileService : TileService() {
         val prefs = AuralisPrefs(this)
         prefs.masterSwitch = !prefs.masterSwitch
         if (prefs.masterSwitch) {
-            NotificationListenerService.requestRebind(
-                ComponentName(this, AuralisListenerService::class.java)
-            )
+            runCatching {
+                NotificationListenerService.requestRebind(
+                    ComponentName(this, AuralisListenerService::class.java)
+                )
+            }
+            ImmortalKeepAliveService.start(this)
+            HealthWatchdogWorker.schedule(this)
         }
         updateTile()
     }
