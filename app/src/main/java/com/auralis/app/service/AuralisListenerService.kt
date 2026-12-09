@@ -33,6 +33,8 @@ import com.auralis.app.data.AuralisPrefs
 import com.auralis.app.data.MediaBehavior
 import com.auralis.app.data.SmartProfile
 import com.auralis.app.engine.AdvancedTextProcessor
+import com.auralis.app.engine.ChimeStyle
+import com.auralis.app.engine.StudioChimeEngine
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -99,6 +101,7 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
 
         ttsSessionId = audioManager.generateAudioSessionId()
         tts = TextToSpeech(applicationContext, this)
+        HealthWatchdogWorker.schedule(applicationContext)
 
         if (Build.VERSION.SDK_INT >= 37) {
             startSilentMediaChannelForApi37()
@@ -139,6 +142,7 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        HealthWatchdogWorker.schedule(applicationContext)
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_BATTERY_CHANGED)
             addAction(Intent.ACTION_POWER_CONNECTED)
@@ -250,17 +254,16 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         if (!isTtsReady) return
         acquireWakeLock()
 
+        val chime = prefs.chimeStyle
+        if (chime != ChimeStyle.OFF) {
+            StudioChimeEngine.playChime(chime, prefs.useAlarmChannelInSilent)
+        }
+
+        val effectiveDelay = if (chime != ChimeStyle.OFF) maxOf(prefs.delayBeforeSpeakMs, 380L) else prefs.delayBeforeSpeakMs
         mainHandler.postDelayed({
             if (!prefs.masterSwitch) {
                 releaseWakeLock()
                 return@postDelayed
-            }
-            if (prefs.preSpeechChime) {
-                runCatching {
-                    val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 55)
-                    tg.startTone(ToneGenerator.TONE_PROP_BEEP, 120)
-                    mainHandler.postDelayed({ tg.release() }, 200)
-                }
             }
             if (!prefs.useSystemDefaultVoice && prefs.autoBilingualVoice) {
                 tts?.language = if (isBangla) Locale("bn", "BD") else Locale.ENGLISH
@@ -281,7 +284,7 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
                 putInt(TextToSpeech.Engine.KEY_PARAM_SESSION_ID, ttsSessionId)
             }
             tts?.speak(text, TextToSpeech.QUEUE_ADD, params, System.currentTimeMillis().toString())
-        }, prefs.delayBeforeSpeakMs)
+        }, effectiveDelay)
     }
 
     fun speakSystemAlert(message: String) {
