@@ -6,10 +6,10 @@ import com.auralis.app.engine.ChimeStyle
 import org.json.JSONArray
 import org.json.JSONObject
 
-enum class SmartProfile { NORMAL, OFFICE, RIDING, NIGHT }
-enum class ReadMode { TITLE_ONLY, FULL_MESSAGE }
+enum class SmartProfile { NORMAL, OFFICE, RIDING, NIGHT, DRIVING, STUDY }
+enum class ReadMode { TITLE_ONLY, FULL_MESSAGE, SMART_SUMMARY }
 enum class MediaBehavior { DUCK, PAUSE, IGNORE }
-enum class LuxuryTheme { SAPPHIRE_AURORA, EMERALD_PULSE, ROYAL_AMETHYST, ROSE_GOLD }
+enum class LuxuryTheme { SAPPHIRE_AURORA, EMERALD_PULSE, ROYAL_AMETHYST, ROSE_GOLD, OBSIDIAN_GOLD, ARCTIC_FROST }
 
 class AuralisPrefs(context: Context) {
     companion object {
@@ -19,9 +19,14 @@ class AuralisPrefs(context: Context) {
 
     val sp: SharedPreferences = context.getSharedPreferences("auralis_nahim_prefs", Context.MODE_PRIVATE)
 
+    // --- কোর ও Immortal সেটিংস ---
     var masterSwitch: Boolean
         get() = sp.getBoolean("master_switch", true)
         set(v) = sp.edit().putBoolean("master_switch", v).apply()
+
+    var immortalAnchorEnabled: Boolean
+        get() = sp.getBoolean("immortal_anchor", true)
+        set(v) = sp.edit().putBoolean("immortal_anchor", v).apply()
 
     var appLanguage: String
         get() = sp.getString("app_lang", "bn") ?: "bn"
@@ -47,6 +52,56 @@ class AuralisPrefs(context: Context) {
         }.getOrDefault(SmartProfile.NORMAL)
         set(v) = sp.edit().putString("active_profile", v.name).apply()
 
+    // --- Anti-Theft ও চুরি প্রতিরোধ ভল্ট ---
+    var trustedPhoneNumber: String
+        get() = sp.getString("trusted_phone", "") ?: ""
+        set(v) = sp.edit().putString("trusted_phone", v).apply()
+
+    var antiTheftSecretCode: String
+        get() = sp.getString("theft_secret_code", "#AURALIS99") ?: "#AURALIS99"
+        set(v) = sp.edit().putString("theft_secret_code", v).apply()
+
+    var antiTheftSmsEnabled: Boolean
+        get() = sp.getBoolean("theft_sms_on", false)
+        set(v) = sp.edit().putBoolean("theft_sms_on", v).apply()
+
+    var antiTheftWrongPinEnabled: Boolean
+        get() = sp.getBoolean("theft_wrong_pin_on", false)
+        set(v) = sp.edit().putBoolean("theft_wrong_pin_on", v).apply()
+
+    var maxWrongPinAttempts: Int
+        get() = sp.getInt("max_wrong_pin", 3)
+        set(v) = sp.edit().putInt("max_wrong_pin", v).apply()
+
+    var antiTheftChargerGuardArmed: Boolean
+        get() = sp.getBoolean("theft_charger_armed", false)
+        set(v) = sp.edit().putBoolean("theft_charger_armed", v).apply()
+
+    var antiTheftMotionGuardArmed: Boolean
+        get() = sp.getBoolean("theft_motion_armed", false)
+        set(v) = sp.edit().putBoolean("theft_motion_armed", v).apply()
+
+    var antiTheftFlashStrobe: Boolean
+        get() = sp.getBoolean("theft_flash_strobe", true)
+        set(v) = sp.edit().putBoolean("theft_flash_strobe", v).apply()
+
+    var antiTheftSendSms: Boolean
+        get() = sp.getBoolean("theft_send_sms", true)
+        set(v) = sp.edit().putBoolean("theft_send_sms", v).apply()
+
+    var antiTheftAutoCall: Boolean
+        get() = sp.getBoolean("theft_auto_call", true)
+        set(v) = sp.edit().putBoolean("theft_auto_call", v).apply()
+
+    var wrongPinCount: Int
+        get() = sp.getInt("wrong_pin_count", 0)
+        set(v) = sp.edit().putInt("wrong_pin_count", v).apply()
+
+    var lastWrongPinMs: Long
+        get() = sp.getLong("last_wrong_pin_ms", 0L)
+        set(v) = sp.edit().putLong("last_wrong_pin_ms", v).apply()
+
+    // --- ২-পার্ট টেমপ্লেট ও টেক্সট ইঞ্জিন ---
     var readMode: ReadMode
         get() = runCatching {
             ReadMode.valueOf(sp.getString("read_mode", ReadMode.FULL_MESSAGE.name) ?: ReadMode.FULL_MESSAGE.name)
@@ -67,6 +122,11 @@ class AuralisPrefs(context: Context) {
         sp.edit().putString("tpl_part1_$pkg", p1).putString("tpl_part2_$pkg", p2).apply()
     }
 
+    var customRegexSkip: String
+        get() = sp.getString("custom_regex_skip", "") ?: ""
+        set(v) = sp.edit().putString("custom_regex_skip", v).apply()
+
+    // --- অডিও ও ভয়েস স্টুডিও ---
     var useSystemDefaultVoice: Boolean
         get() = sp.getBoolean("use_system_default_voice", true)
         set(v) = sp.edit().putBoolean("use_system_default_voice", v).apply()
@@ -82,6 +142,10 @@ class AuralisPrefs(context: Context) {
     var speechPitch: Float
         get() = sp.getFloat("speech_pitch", 1.0f)
         set(v) = sp.edit().putFloat("speech_pitch", v).apply()
+
+    var adaptiveSpeedLongText: Boolean
+        get() = sp.getBoolean("adaptive_speed", true)
+        set(v) = sp.edit().putBoolean("adaptive_speed", v).apply()
 
     var mediaBehavior: MediaBehavior
         get() = runCatching {
@@ -107,6 +171,11 @@ class AuralisPrefs(context: Context) {
         get() = sp.getBoolean("use_alarm_channel", false)
         set(v) = sp.edit().putBoolean("use_alarm_channel", v).apply()
 
+    var repeatUrgentCount: Int
+        get() = sp.getInt("repeat_urgent_count", 1)
+        set(v) = sp.edit().putInt("repeat_urgent_count", v).apply()
+
+    // --- স্মার্ট পার্সিং ও প্রাইভেসি ---
     var smartFinancialParser: Boolean
         get() = sp.getBoolean("smart_financial_parser", true)
         set(v) = sp.edit().putBoolean("smart_financial_parser", v).apply()
@@ -114,6 +183,10 @@ class AuralisPrefs(context: Context) {
     var groupChatSeparate: Boolean
         get() = sp.getBoolean("group_chat_separate", true)
         set(v) = sp.edit().putBoolean("group_chat_separate", v).apply()
+
+    var burstSummarizerEnabled: Boolean
+        get() = sp.getBoolean("burst_summarizer", true)
+        set(v) = sp.edit().putBoolean("burst_summarizer", v).apply()
 
     var cleanUrls: Boolean
         get() = sp.getBoolean("clean_urls", true)
@@ -155,13 +228,29 @@ class AuralisPrefs(context: Context) {
         get() = sp.getBoolean("mute_screen_on", false)
         set(v) = sp.edit().putBoolean("mute_screen_on", v).apply()
 
+    var screenOnGraceDelayMs: Long
+        get() = sp.getLong("screen_grace_ms", 0L)
+        set(v) = sp.edit().putLong("screen_grace_ms", v).apply()
+
     var headphoneOnlyMode: Boolean
         get() = sp.getBoolean("headphone_only", false)
         set(v) = sp.edit().putBoolean("headphone_only", v).apply()
 
+    var speakingOnlyWhenCharging: Boolean
+        get() = sp.getBoolean("only_when_charging", false)
+        set(v) = sp.edit().putBoolean("only_when_charging", v).apply()
+
     var shakeToStop: Boolean
         get() = sp.getBoolean("shake_to_stop", true)
         set(v) = sp.edit().putBoolean("shake_to_stop", v).apply()
+
+    var shakeSensitivity: Float
+        get() = sp.getFloat("shake_sensitivity", 13.5f)
+        set(v) = sp.edit().putFloat("shake_sensitivity", v).apply()
+
+    var faceDownMute: Boolean
+        get() = sp.getBoolean("face_down_mute", false)
+        set(v) = sp.edit().putBoolean("face_down_mute", v).apply()
 
     var respectSystemDnd: Boolean
         get() = sp.getBoolean("respect_dnd", true)
@@ -179,6 +268,7 @@ class AuralisPrefs(context: Context) {
         get() = sp.getInt("quiet_end_hr", 6)
         set(v) = sp.edit().putInt("quiet_end_hr", v).apply()
 
+    // --- ব্যাটারি, কল ও সিস্টেম মনিটর ---
     var batteryLowAlertPct: Int
         get() = sp.getInt("battery_low_pct", 15)
         set(v) = sp.edit().putInt("battery_low_pct", v).apply()
@@ -190,6 +280,10 @@ class AuralisPrefs(context: Context) {
     var batteryOverheatTempC: Int
         get() = sp.getInt("battery_overheat_c", 43)
         set(v) = sp.edit().putInt("battery_overheat_c", v).apply()
+
+    var batteryColdAlertC: Int
+        get() = sp.getInt("battery_cold_c", 5)
+        set(v) = sp.edit().putInt("battery_cold_c", v).apply()
 
     var announceBatteryAlerts: Boolean
         get() = sp.getBoolean("announce_battery", true)
@@ -203,9 +297,17 @@ class AuralisPrefs(context: Context) {
         get() = sp.getBoolean("announce_caller", true)
         set(v) = sp.edit().putBoolean("announce_caller", v).apply()
 
+    var announceMissedCall: Boolean
+        get() = sp.getBoolean("announce_missed_call", true)
+        set(v) = sp.edit().putBoolean("announce_missed_call", v).apply()
+
     var announceNetworkChange: Boolean
         get() = sp.getBoolean("announce_network", false)
         set(v) = sp.edit().putBoolean("announce_network", v).apply()
+
+    var announceRingerChange: Boolean
+        get() = sp.getBoolean("announce_ringer", false)
+        set(v) = sp.edit().putBoolean("announce_ringer", v).apply()
 
     var hourlyTimeChime: Boolean
         get() = sp.getBoolean("hourly_chime", false)
@@ -222,6 +324,10 @@ class AuralisPrefs(context: Context) {
     var blacklistWordsRaw: String
         get() = sp.getString("blacklist_words", "") ?: ""
         set(v) = sp.edit().putString("blacklist_words", v).apply()
+
+    var logRetentionDays: Int
+        get() = sp.getInt("log_retention_days", 30)
+        set(v) = sp.edit().putInt("log_retention_days", v).apply()
 
     fun getBlockedApps(): Set<String> = sp.getStringSet("blocked_apps", emptySet()) ?: emptySet()
     fun setBlockedApps(set: Set<String>) = sp.edit().putStringSet("blocked_apps", set).apply()
@@ -250,9 +356,13 @@ class AuralisPrefs(context: Context) {
     fun getOfflineLogs(): List<LogEntry> {
         val arr = runCatching { JSONArray(sp.getString("offline_logs", "[]")) }.getOrDefault(JSONArray())
         val list = mutableListOf<LogEntry>()
+        val cutoff = System.currentTimeMillis() - (logRetentionDays * 86_400_000L)
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
-            list.add(LogEntry(o.optLong("time"), o.optString("app"), o.optString("title"), o.optString("spoken")))
+            val t = o.optLong("time")
+            if (t >= cutoff) {
+                list.add(LogEntry(t, o.optString("app"), o.optString("title"), o.optString("spoken")))
+            }
         }
         return list
     }
@@ -267,29 +377,49 @@ class AuralisPrefs(context: Context) {
         }
         val newArr = JSONArray().apply {
             put(item)
-            for (i in 0 until minOf(arr.length(), 99)) put(arr.get(i))
+            for (i in 0 until minOf(arr.length(), 199)) put(arr.get(i))
         }
         val count = sp.getInt("total_spoken_count", 0) + 1
-        sp.edit().putString("offline_logs", newArr.toString()).putInt("total_spoken_count", count).apply()
+        val statsObj = runCatching { JSONObject(sp.getString("app_stats_json", "{}")) }.getOrDefault(JSONObject())
+        statsObj.put(appName, statsObj.optInt(appName, 0) + 1)
+
+        sp.edit()
+            .putString("offline_logs", newArr.toString())
+            .putInt("total_spoken_count", count)
+            .putString("app_stats_json", statsObj.toString())
+            .apply()
+    }
+
+    fun getTopAppStats(): List<Pair<String, Int>> {
+        val obj = runCatching { JSONObject(sp.getString("app_stats_json", "{}")) }.getOrDefault(JSONObject())
+        val list = mutableListOf<Pair<String, Int>>()
+        obj.keys().forEach { k -> list.add(k to obj.optInt(k, 0)) }
+        return list.sortedByDescending { it.second }.take(6)
     }
 
     fun getTotalSpokenCount(): Int = sp.getInt("total_spoken_count", 0)
-    fun clearAllLogs() = sp.edit().putString("offline_logs", "[]").apply()
+    fun clearAllLogs() = sp.edit().putString("offline_logs", "[]").putString("app_stats_json", "{}").apply()
 
     fun applyProfilePreset(profile: SmartProfile) {
         activeProfile = profile
         when (profile) {
             SmartProfile.NORMAL -> {
-                readMode = ReadMode.FULL_MESSAGE; headphoneOnlyMode = false; privacyOnLockScreen = false; quietHoursEnabled = false
+                readMode = ReadMode.FULL_MESSAGE; headphoneOnlyMode = false; privacyOnLockScreen = false; quietHoursEnabled = false; muteWhenScreenOn = false
             }
             SmartProfile.OFFICE -> {
-                readMode = ReadMode.TITLE_ONLY; privacyOnLockScreen = true; headphoneOnlyMode = false
+                readMode = ReadMode.TITLE_ONLY; privacyOnLockScreen = true; headphoneOnlyMode = false; muteWhenScreenOn = true
             }
             SmartProfile.RIDING -> {
-                readMode = ReadMode.TITLE_ONLY; headphoneOnlyMode = true; shakeToStop = true
+                readMode = ReadMode.TITLE_ONLY; headphoneOnlyMode = true; shakeToStop = true; muteWhenScreenOn = false
             }
             SmartProfile.NIGHT -> {
                 quietHoursEnabled = true; privacyOnLockScreen = true
+            }
+            SmartProfile.DRIVING -> {
+                readMode = ReadMode.FULL_MESSAGE; headphoneOnlyMode = true; adaptiveSpeedLongText = true; shakeToStop = true
+            }
+            SmartProfile.STUDY -> {
+                readMode = ReadMode.SMART_SUMMARY; muteWhenScreenOn = true; privacyOnLockScreen = true
             }
         }
     }
@@ -308,6 +438,7 @@ class AuralisPrefs(context: Context) {
         obj.put("pronunciation", sp.getString("pronunciation_dict", "{}"))
         obj.put("vip", vipKeywordsRaw)
         obj.put("blacklist", blacklistWordsRaw)
+        obj.put("trustedPhone", trustedPhoneNumber)
         return obj.toString(2)
     }
 
@@ -323,6 +454,7 @@ class AuralisPrefs(context: Context) {
         if (obj.has("pronunciation")) sp.edit().putString("pronunciation_dict", obj.getString("pronunciation")).apply()
         if (obj.has("vip")) vipKeywordsRaw = obj.getString("vip")
         if (obj.has("blacklist")) blacklistWordsRaw = obj.getString("blacklist")
+        if (obj.has("trustedPhone")) trustedPhoneNumber = obj.getString("trustedPhone")
         true
     }.getOrDefault(false)
 }
