@@ -93,6 +93,28 @@ fun paletteFor(theme: LuxuryTheme): AuralisPalette = when (theme) {
         textPrimary = Color(0xFFFFF1F2),
         textSecondary = Color(0xFFFDA4AF)
     )
+    LuxuryTheme.OBSIDIAN_GOLD -> AuralisPalette(
+        bgDeep = Color(0xFF090704),
+        glassSurface = Color(0xCC19140A),
+        glassBorder = Color(0x40F59E0B),
+        primary = Color(0xFFF59E0B),
+        secondary = Color(0xFFFBBF24),
+        tertiary = Color(0xFFD97706),
+        emerald = Color(0xFF34D399),
+        textPrimary = Color(0xFFFFFBEB),
+        textSecondary = Color(0xFFFDE68A)
+    )
+    LuxuryTheme.ARCTIC_FROST -> AuralisPalette(
+        bgDeep = Color(0xFF040B12),
+        glassSurface = Color(0xCC0A1929),
+        glassBorder = Color(0x3D7DD3FC),
+        primary = Color(0xFF7DD3FC),
+        secondary = Color(0xFFE2E8F0),
+        tertiary = Color(0xFF38BDF8),
+        emerald = Color(0xFF2DD4BF),
+        textPrimary = Color(0xFFF8FAFC),
+        textSecondary = Color(0xFFBAE6FD)
+    )
 }
 
 fun tr(isBn: Boolean, bn: String, en: String) = if (isBn) bn else en
@@ -252,11 +274,7 @@ fun AuralisPowerOrb(
                         )
                     }
                 } else {
-                    drawCircle(
-                        color = Color(0xFF334155),
-                        radius = s * 0.38f,
-                        style = Stroke(width = 2.dp.toPx())
-                    )
+                    drawCircle(color = Color(0xFF334155), radius = s * 0.38f, style = Stroke(width = 2.dp.toPx()))
                 }
 
                 drawCircle(
@@ -273,24 +291,15 @@ fun AuralisPowerOrb(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(Icons.Rounded.PowerSettingsNew, null, tint = if (isActive) Color.White else palette.textSecondary, modifier = Modifier.size(42.dp))
                 Spacer(Modifier.height(2.dp))
-                Text(
-                    if (isActive) "ACTIVE" else "STANDBY",
-                    color = mainCol,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 1.5.sp
-                )
+                Text(if (isActive) "IMMORTAL" else "STANDBY", color = mainCol, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.4.sp)
             }
         }
 
-        // ২৪-বার লাইভ হারমোনিক অডিও ওয়েভফর্ম
         Canvas(modifier = Modifier.fillMaxWidth(0.75f).height(24.dp)) {
             val bars = 24
             val step = size.width / bars
             for (i in 0 until bars) {
-                val norm = if (isActive) {
-                    (0.30f + 0.70f * ((sin(wavePhase + i * 0.55f) + 1f) / 2f))
-                } else 0.14f
+                val norm = if (isActive) (0.30f + 0.70f * ((sin(wavePhase + i * 0.55f) + 1f) / 2f)) else 0.14f
                 val barH = size.height * norm
                 val x = i * step + step * 0.3f
                 drawLine(
@@ -386,11 +395,7 @@ fun ExpandableSettingGroup(
                 Text(title, color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 Text("$subtitle • ${tr(isBn, "নির্মাতা: NAHIM", "by NAHIM")}", color = palette.textSecondary, fontSize = 11.sp)
             }
-            Icon(
-                if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                null,
-                tint = palette.primary
-            )
+            Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = palette.primary)
         }
         AnimatedVisibility(visible = expanded) {
             Column(modifier = Modifier.padding(top = 12.dp)) {
@@ -438,5 +443,32 @@ fun LuxuryToggleRow(
                 uncheckedThumbColor = palette.textSecondary
             )
         )
+    }
+}
+
+@Composable
+fun AnalyticsProgressBar(label: String, count: Int, maxCount: Int, palette: AuralisPalette) {
+    val ratio = (count.toFloat() / maxCount.coerceAtLeast(1)).coerceIn(0.05f, 1f)
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Text("$count", color = palette.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(3.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(RoundedCornerShape(50))
+                .background(palette.glassBorder)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(ratio)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(50))
+                    .background(Brush.horizontalGradient(listOf(palette.primary, palette.secondary)))
+            )
+        }
     }
 }
