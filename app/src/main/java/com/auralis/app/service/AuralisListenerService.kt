@@ -35,6 +35,7 @@ import com.auralis.app.data.SmartProfile
 import com.auralis.app.engine.AdvancedTextProcessor
 import com.auralis.app.engine.ChimeStyle
 import com.auralis.app.engine.StudioChimeEngine
+import com.auralis.app.security.AntiTheftManager
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -50,7 +51,10 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
     private lateinit var telephonyManager: TelephonyManager
 
     private var tts: TextToSpeech? = null
-    private var isTtsReady = false
+    @Volatile private var isTtsReady = false
+    private val pendingSpeech = mutableListOf<Pair<String, Boolean>>()
+    private val pendingLock = Any()
+
     private var ttsSessionId: Int = 0
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var focusRequest: AudioFocusRequest? = null
@@ -59,13 +63,17 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
 
     private val lastAppSpokenTime = ConcurrentHashMap<String, Long>()
     private val lastAppHash = ConcurrentHashMap<String, Int>()
+    private val burstCounterMap = ConcurrentHashMap<String, MutableList<Long>>()
     private val missedNightBuffer = mutableListOf<String>()
 
     private var announcedLowPct = false
     private var announcedFullPct = false
     private var announcedOverheat = false
+    private var announcedCold = false
     private var isSpeakingNow = false
     private var isCallActive = false
+    private var wasRinging = false
+    private var lastCallerName: String? = null
     private var lastShakeTime = 0L
 
     private val systemEventsReceiver = object : BroadcastReceiver() {
@@ -73,7 +81,14 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
             when (intent?.action) {
                 Intent.ACTION_BATTERY_CHANGED -> handleBatteryChanged(intent)
                 Intent.ACTION_POWER_CONNECTED -> if (prefs.announceChargerState) speakSystemAlert("Charger connected")
-                Intent.ACTION_POWER_DISCONNECTED -> if (prefs.announceChargerState) speakSystemAlert("Charger disconnected")
+                Intent.ACTION_POWER_DISCONNECTED -> {
+                    if (prefs.antiTheftChargerGuardArmed) {
+                        prefs.antiTheftChargerGuardArmed = false
+                        AntiTheftManager.triggerFullTheftProtocol(applicationContext, "Charger Unplugged While Armed")
+                    } else if (prefs.announceChargerState) {
+                        speakSystemAlert("Charger disconnected")
+                    }
+                }
                 Intent.ACTION_USER_PRESENT -> deliverMorningCatchUpIfReady()
                 Intent.ACTION_TIME_TICK -> checkHourlyTimeChime()
                 AudioManager.RINGER_MODE_CHANGED_ACTION -> handleRingerModeChange()
@@ -100,15 +115,28 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         telephonyManager = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
 
         ttsSessionId = audioManager.generateAudioSessionId()
-        tts = TextToSpeech(applicationContext, this)
-        HealthWatchdogWorker.schedule(applicationContext)
+        initTtsEngine()
 
+        HealthWatchdogWorker.schedule(applicationContext)
+        if (prefs.masterSwitch) {
+            ImmortalKeepAliveService.start(applicationContext)
+            ImmortalKeepAliveService.scheduleHeartbeat(applicationContext, 10 * 60 * 1000L)
+        }
         if (Build.VERSION.SDK_INT >= 37) {
             startSilentMediaChannelForApi37()
         }
     }
 
+    private fun initTtsEngine() {
+        isTtsReady = false
+        runCatching { tts?.shutdown() }
+        tts = TextToSpeech(applicationContext, this)
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (prefs.masterSwitch) {
+            ImmortalKeepAliveService.start(applicationContext)
+        }
         if (Build.VERSION.SDK_INT >= 37) {
             startSilentMediaChannelForApi37()
         }
@@ -143,6 +171,10 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
     override fun onListenerConnected() {
         super.onListenerConnected()
         HealthWatchdogWorker.schedule(applicationContext)
+        if (prefs.masterSwitch) {
+            ImmortalKeepAliveService.start(applicationContext)
+        }
+
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_BATTERY_CHANGED)
             addAction(Intent.ACTION_POWER_CONNECTED)
@@ -158,14 +190,17 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         }
         runCatching { connectivityManager.registerDefaultNetworkCallback(networkCallback) }
         registerCallMonitor()
+        if (prefs.antiTheftMotionGuardArmed) startMotionGuardSensor()
     }
 
     override fun onListenerDisconnected() {
         runCatching { unregisterReceiver(systemEventsReceiver) }
         runCatching { connectivityManager.unregisterNetworkCallback(networkCallback) }
+        stopAllSensors()
         super.onListenerDisconnected()
         if (prefs.masterSwitch) {
             requestRebind(ComponentName(this, AuralisListenerService::class.java))
+            ImmortalKeepAliveService.scheduleReviveNow(applicationContext, 450L)
         }
     }
 
@@ -173,6 +208,7 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         super.onTaskRemoved(rootIntent)
         if (prefs.masterSwitch) {
             requestRebind(ComponentName(this, AuralisListenerService::class.java))
+            ImmortalKeepAliveService.scheduleReviveNow(applicationContext, 450L)
         }
     }
 
@@ -180,6 +216,7 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         if (status == TextToSpeech.SUCCESS) {
             isTtsReady = true
             runCatching {
+                loudnessEnhancer?.release()
                 loudnessEnhancer = LoudnessEnhancer(ttsSessionId).apply {
                     setTargetGain(prefs.loudnessBoostDb)
                     enabled = prefs.loudnessBoostDb > 0
@@ -189,11 +226,18 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
                 override fun onStart(utteranceId: String?) {
                     isSpeakingNow = true
                     requestAudioFocusIfNeeded()
-                    if (prefs.shakeToStop) startShakeListening()
+                    if (prefs.shakeToStop || prefs.antiTheftMotionGuardArmed) startAccelerometer()
                 }
                 override fun onDone(utteranceId: String?) { finishSpeechCleanup() }
                 override fun onError(utteranceId: String?) { finishSpeechCleanup() }
             })
+
+            val queued = synchronized(pendingLock) {
+                val copy = pendingSpeech.toList()
+                pendingSpeech.clear()
+                copy
+            }
+            queued.forEach { (txt, bn) -> enqueueSpeech(txt, bn) }
         }
     }
 
@@ -201,7 +245,7 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         super.onNotificationPosted(sbn)
         if (sbn == null || !prefs.masterSwitch) return
         if (System.currentTimeMillis() < prefs.pausedUntilMs) return
-        if (sbn.packageName == packageName || isCallActive) return
+        if (sbn.packageName == packageName || isCallActive || AntiTheftManager.isSirenActive()) return
 
         val notification = sbn.notification
         if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
@@ -221,9 +265,23 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         if (lastAppHash[sbn.packageName] == contentHash && (now - lastTime) < 10_000L) return
         if ((now - lastTime) < (prefs.perAppCooldownSec * 1000L)) return
 
-        val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
         val appName = getAppLabel(sbn.packageName)
 
+        // বার্স্ট মেসেজ সামারাইজার (৮ সেকেন্ডে ৪+ মেসেজ এলে সংক্ষেপ)
+        if (prefs.burstSummarizerEnabled) {
+            val times = burstCounterMap.getOrPut(sbn.packageName) { mutableListOf() }
+            times.removeAll { now - it > 8_000L }
+            times.add(now)
+            if (times.size == 4) {
+                lastAppSpokenTime[sbn.packageName] = now
+                enqueueSpeech("Multiple new messages from $appName", false)
+                return
+            } else if (times.size > 4) {
+                return
+            }
+        }
+
+        val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
         val processed = AdvancedTextProcessor.process(
             prefs = prefs,
             packageName = sbn.packageName,
@@ -242,16 +300,32 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
             if (prefs.respectSystemDnd && isSystemDndActive()) return
             if (prefs.muteWhenScreenOn && powerManager.isInteractive) return
             if (prefs.headphoneOnlyMode && !isHeadsetOrBluetoothConnected()) return
+            if (prefs.speakingOnlyWhenCharging && !isPhoneCharging()) return
         }
 
         lastAppSpokenTime[sbn.packageName] = now
         lastAppHash[sbn.packageName] = contentHash
         prefs.appendOfflineLog(appName, title, processed.text)
-        enqueueSpeech(processed.text, processed.isBanglaDominant)
+
+        val repeatCount = if (processed.isUrgentVip) prefs.repeatUrgentCount.coerceIn(1, 3) else 1
+        val finalDelay = maxOf(prefs.delayBeforeSpeakMs, prefs.screenOnGraceDelayMs)
+
+        mainHandler.postDelayed({
+            if (!processed.isUrgentVip && prefs.muteWhenScreenOn && powerManager.isInteractive) return@postDelayed
+            repeat(repeatCount) {
+                enqueueSpeech(processed.text, processed.isBanglaDominant)
+            }
+        }, finalDelay)
     }
 
     private fun enqueueSpeech(text: String, isBangla: Boolean) {
-        if (!isTtsReady) return
+        if (!isTtsReady || tts == null) {
+            synchronized(pendingLock) {
+                if (pendingSpeech.size < 10) pendingSpeech.add(text to isBangla)
+            }
+            initTtsEngine()
+            return
+        }
         acquireWakeLock()
 
         val chime = prefs.chimeStyle
@@ -259,7 +333,7 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
             StudioChimeEngine.playChime(chime, prefs.useAlarmChannelInSilent)
         }
 
-        val effectiveDelay = if (chime != ChimeStyle.OFF) maxOf(prefs.delayBeforeSpeakMs, 380L) else prefs.delayBeforeSpeakMs
+        val chimeWait = if (chime != ChimeStyle.OFF) 360L else 20L
         mainHandler.postDelayed({
             if (!prefs.masterSwitch) {
                 releaseWakeLock()
@@ -268,7 +342,13 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
             if (!prefs.useSystemDefaultVoice && prefs.autoBilingualVoice) {
                 tts?.language = if (isBangla) Locale("bn", "BD") else Locale.ENGLISH
             }
-            tts?.setSpeechRate(prefs.speechRate)
+
+            val rate = if (prefs.adaptiveSpeedLongText && text.length > 140) {
+                (prefs.speechRate + 0.12f).coerceAtMost(2.0f)
+            } else {
+                prefs.speechRate
+            }
+            tts?.setSpeechRate(rate)
             tts?.setPitch(prefs.speechPitch)
             runCatching {
                 loudnessEnhancer?.setTargetGain(prefs.loudnessBoostDb)
@@ -283,12 +363,17 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
                 putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
                 putInt(TextToSpeech.Engine.KEY_PARAM_SESSION_ID, ttsSessionId)
             }
-            tts?.speak(text, TextToSpeech.QUEUE_ADD, params, System.currentTimeMillis().toString())
-        }, effectiveDelay)
+            val status = tts?.speak(text, TextToSpeech.QUEUE_ADD, params, System.currentTimeMillis().toString())
+            if (status == TextToSpeech.ERROR) {
+                // ইঞ্জিন স্লিপ হয়ে গেলে অটো-রিস্টার্ট করে আবার বলা
+                synchronized(pendingLock) { pendingSpeech.add(text to isBangla) }
+                initTtsEngine()
+            }
+        }, chimeWait)
     }
 
     fun speakSystemAlert(message: String) {
-        if (!prefs.masterSwitch || !isTtsReady || isQuietHoursActive() || isCallActive) return
+        if (!prefs.masterSwitch || isQuietHoursActive() || isCallActive || AntiTheftManager.isSirenActive()) return
         enqueueSpeech(message, isBangla = false)
     }
 
@@ -315,6 +400,11 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
             announcedOverheat = true
             speakSystemAlert("Warning, phone temperature is high, $tempC degrees")
         } else if (tempC < prefs.batteryOverheatTempC - 3) announcedOverheat = false
+
+        if (tempC <= prefs.batteryColdAlertC && !announcedCold) {
+            announcedCold = true
+            speakSystemAlert("Battery temperature is very cold, $tempC degrees")
+        } else if (tempC > prefs.batteryColdAlertC + 3) announcedCold = false
     }
 
     private fun registerCallMonitor() {
@@ -341,17 +431,27 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         when (state) {
             TelephonyManager.CALL_STATE_RINGING -> {
                 isCallActive = false
+                wasRinging = true
+                val caller = resolveContactName(incomingNumber) ?: "Unknown caller"
+                lastCallerName = caller
                 if (prefs.announceCallerName && prefs.masterSwitch) {
-                    val caller = resolveContactName(incomingNumber) ?: "Unknown caller"
                     speakSystemAlert("Incoming call from $caller")
                 }
             }
             TelephonyManager.CALL_STATE_OFFHOOK -> {
                 isCallActive = true
+                wasRinging = false
                 tts?.stop()
                 finishSpeechCleanup()
             }
-            TelephonyManager.CALL_STATE_IDLE -> isCallActive = false
+            TelephonyManager.CALL_STATE_IDLE -> {
+                if (wasRinging && prefs.announceMissedCall && prefs.masterSwitch) {
+                    val missedFrom = lastCallerName ?: "someone"
+                    speakSystemAlert("Missed call from $missedFrom")
+                }
+                wasRinging = false
+                isCallActive = false
+            }
         }
     }
 
@@ -366,19 +466,41 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         }.getOrDefault(number)
     }
 
-    private fun startShakeListening() {
+    private fun startAccelerometer() {
         sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
             sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
         }
     }
 
-    private fun stopShakeListening() { sensorManager.unregisterListener(this) }
+    private fun startMotionGuardSensor() = startAccelerometer()
+
+    private fun stopAllSensors() {
+        if (!prefs.antiTheftMotionGuardArmed) {
+            sensorManager.unregisterListener(this)
+        }
+    }
 
     override fun onSensorChanged(event: SensorEvent?) {
-        if (!isSpeakingNow || event?.sensor?.type != Sensor.TYPE_ACCELEROMETER) return
-        val gForce = sqrt(event.values[0] * event.values[0] + event.values[1] * event.values[1] + event.values[2] * event.values[2]) - SensorManager.GRAVITY_EARTH
+        if (event?.sensor?.type != Sensor.TYPE_ACCELEROMETER) return
+        val x = event.values[0]
+        val y = event.values[1]
+        val z = event.values[2]
+        val gForce = sqrt(x * x + y * y + z * z) - SensorManager.GRAVITY_EARTH
+
+        if (prefs.antiTheftMotionGuardArmed && gForce > 8.5f) {
+            prefs.antiTheftMotionGuardArmed = false
+            AntiTheftManager.triggerFullTheftProtocol(applicationContext, "Phone Moved While Motion Guard Armed")
+            return
+        }
+
+        if (isSpeakingNow && prefs.faceDownMute && z < -8.5f) {
+            tts?.stop()
+            finishSpeechCleanup()
+            return
+        }
+
         val now = System.currentTimeMillis()
-        if (gForce > 13.5f && (now - lastShakeTime) > 800L) {
+        if (isSpeakingNow && prefs.shakeToStop && gForce > prefs.shakeSensitivity && (now - lastShakeTime) > 800L) {
             lastShakeTime = now
             tts?.stop()
             finishSpeechCleanup()
@@ -400,7 +522,7 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
 
     private fun finishSpeechCleanup() {
         isSpeakingNow = false
-        stopShakeListening()
+        stopAllSensors()
         focusRequest?.let { runCatching { audioManager.abandonAudioFocusRequest(it) } }
         releaseWakeLock()
     }
@@ -412,6 +534,11 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
                 it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
                 it.type == AudioDeviceInfo.TYPE_USB_HEADSET || isBle
         }
+    }
+
+    private fun isPhoneCharging(): Boolean {
+        val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        return bm.isCharging
     }
 
     private fun isQuietHoursActive(): Boolean {
@@ -446,7 +573,16 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
     }
 
     private fun handleRingerModeChange() {
-        if (prefs.masterSwitch && audioManager.ringerMode == AudioManager.RINGER_MODE_SILENT && prefs.activeProfile != SmartProfile.NIGHT) {
+        if (!prefs.masterSwitch) return
+        if (prefs.announceRingerChange) {
+            val modeText = when (audioManager.ringerMode) {
+                AudioManager.RINGER_MODE_SILENT -> "Phone set to silent"
+                AudioManager.RINGER_MODE_VIBRATE -> "Phone set to vibrate"
+                else -> "Phone ringer normal"
+            }
+            if (audioManager.ringerMode != AudioManager.RINGER_MODE_SILENT) speakSystemAlert(modeText)
+        }
+        if (audioManager.ringerMode == AudioManager.RINGER_MODE_SILENT && prefs.activeProfile != SmartProfile.NIGHT) {
             tts?.stop()
         }
     }
@@ -469,6 +605,9 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         tts?.shutdown()
         runCatching { loudnessEnhancer?.release() }
         finishSpeechCleanup()
+        if (prefs.masterSwitch) {
+            ImmortalKeepAliveService.scheduleReviveNow(applicationContext, 600L)
+        }
         super.onDestroy()
     }
 }
