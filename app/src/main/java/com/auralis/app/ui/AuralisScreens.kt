@@ -42,14 +42,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.auralis.app.data.*
-import com.auralis.app.engine.AdvancedTextProcessor
-import com.auralis.app.engine.ChimeStyle
-import com.auralis.app.engine.StudioChimeEngine
+import com.auralis.app.engine.*
 import com.auralis.app.receiver.AuralisDeviceAdminReceiver
+import com.auralis.app.security.AntiTheftManager
 import com.auralis.app.service.AuralisListenerService
 import com.auralis.app.service.HealthWatchdogWorker
 import com.auralis.app.service.ImmortalKeepAliveService
-import com.auralis.app.security.AntiTheftManager
+import com.auralis.app.widget.AuralisWidgetProvider
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -88,7 +87,7 @@ fun HomeDashboardScreen(
                     Spacer(Modifier.width(10.dp))
                     Column {
                         Text("Auralis", color = palette.textPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
-                        Text(tr(isBn, "অমর সংস্করণ v3.0 • নির্মাতা: NAHIM", "Immortal Edition v3.0 • by NAHIM"), color = palette.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        Text(tr(isBn, "ফাইনাল এপেক্স v4.0 • নির্মাতা: NAHIM", "Final Apex v4.0 • by NAHIM"), color = palette.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
                 FilledTonalButton(
@@ -117,28 +116,29 @@ fun HomeDashboardScreen(
                             ImmortalKeepAliveService.start(context)
                             HealthWatchdogWorker.schedule(context)
                         } else {
+                            MasterAudioPipeline.stopAll(tts)
                             context.stopService(Intent(context, ImmortalKeepAliveService::class.java))
                         }
+                        AuralisWidgetProvider.refreshAll(context)
                     }
                 )
                 Spacer(Modifier.height(10.dp))
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        if (masterOn) tr(isBn, "অমর (Immortal) ২৪/৭ ইঞ্জিন সচল", "24/7 Immortal Voice Engine Active")
+                        if (masterOn) tr(isBn, "অমর ২৪/৭ ও ব্রডকাস্ট অডিও সচল", "24/7 Immortal & Broadcast Audio Active")
                         else tr(isBn, "ইঞ্জিন বন্ধ (চালু করতে অরবে চাপুন)", "Engine Standby (Tap Orb to Start)"),
                         color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        tr(isBn, "পঠিত: ${prefs.getTotalSpokenCount()} • ১০০% প্রাইভেট • NAHIM",
-                            "Spoken: ${prefs.getTotalSpokenCount()} • 100% Private • NAHIM"),
+                        tr(isBn, "ভলিউম: ${prefs.independentVolumePct}% • পঠিত: ${prefs.getTotalSpokenCount()} • NAHIM",
+                            "Vol: ${prefs.independentVolumePct}% • Spoken: ${prefs.getTotalSpokenCount()} • NAHIM"),
                         color = palette.textSecondary, fontSize = 11.sp
                     )
                 }
             }
         }
 
-        // ৬টি স্মার্ট প্রোফাইল
         item {
             NahimSignatureHeader(tr(isBn, "৬টি স্মার্ট প্রোফাইল", "6 Smart Profiles"), palette, isBn)
             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -179,7 +179,7 @@ fun HomeDashboardScreen(
         item {
             LuxuryGlassCard(palette = palette) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr(isBn, "কুইক পজ ও স্টুডিও টেস্ট", "Quick Pause & Studio Test"), color = palette.primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(tr(isBn, "কুইক পজ ও 300% অডিও টেস্ট", "Quick Pause & 300% Audio Test"), color = palette.primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     Text("NAHIM", color = palette.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.height(10.dp))
@@ -201,11 +201,16 @@ fun HomeDashboardScreen(
                             StudioChimeEngine.playChime(prefs.chimeStyle, prefs.useAlarmChannelInSilent)
                             tts?.setSpeechRate(prefs.speechRate)
                             tts?.setPitch(prefs.speechPitch)
-                            tts?.speak("Auralis Immortal Engine by NAHIM is active and crystal clear.", TextToSpeech.QUEUE_FLUSH, null, "test_home")
+                            MasterAudioPipeline.speak(
+                                context = context,
+                                tts = tts,
+                                text = "Auralis Final Edition by NAHIM. Broadcast studio voice is loud and crystal clear.",
+                                prefs = prefs
+                            )
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = palette.bgDeep),
-                        shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1.25f)
-                    ) { Text(tr(isBn, "টেস্ট", "Test"), fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                        shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1.3f)
+                    ) { Text(tr(isBn, "সাউন্ড টেস্ট", "Test"), fontWeight = FontWeight.Bold, fontSize = 12.sp) }
                 }
                 if (pauseStatus) {
                     Text(tr(isBn, "বিরতিতে আছে — চালু করতে Test চাপুন", "Paused — Tap Test to resume"), color = Color(0xFFFBBF24), fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
@@ -213,9 +218,8 @@ fun HomeDashboardScreen(
             }
         }
 
-        // রিসেন্ট ক্লিয়ার ও রিস্টার্ট প্রোটেকশন উইজার্ড
         item {
-            NahimSignatureHeader(tr(isBn, "রিসেন্ট ও রিস্টার্ট প্রোটেকশন (অবশ্যই সেট করুন)", "Anti-Kill Stability Setup"), palette, isBn)
+            NahimSignatureHeader(tr(isBn, "রিসেন্ট ও রিস্টার্ট প্রোটেকশন", "Anti-Kill Stability Setup"), palette, isBn)
             LuxuryGlassCard(palette = palette) {
                 LuxuryToggleRow(
                     tr(isBn, "Immortal Anchor মোড (রিসেন্ট ক্লিয়ারেও চলবে)", "Immortal Anchor (Survives Recents Clear)"),
@@ -422,15 +426,23 @@ fun SecurityVaultScreen(prefs: AuralisPrefs, palette: AuralisPalette, isBn: Bool
 
 @Composable
 fun TemplateAndVoiceStudioScreen(prefs: AuralisPrefs, palette: AuralisPalette, isBn: Boolean, tts: TextToSpeech?) {
+    val context = LocalContext.current
     var part1 by remember { mutableStateOf(prefs.globalPart1) }
     var part2 by remember { mutableStateOf(prefs.globalPart2) }
     var readMode by remember { mutableStateOf(prefs.readMode) }
     var sampleSender by remember { mutableStateOf("") }
     var sampleBody by remember { mutableStateOf("") }
 
+    var indVolume by remember { mutableIntStateOf(prefs.independentVolumePct) }
+    var preAmpDb by remember { mutableIntStateOf(prefs.preAmpBoostDb) }
+    var clarityPct by remember { mutableIntStateOf(prefs.vocalClarityPct) }
+    var eqPreset by remember { mutableStateOf(prefs.eqPreset) }
+    var outChannel by remember { mutableStateOf(prefs.audioOutputChannel) }
+    var overrideHwVol by remember { mutableStateOf(prefs.overrideHardwareVolume) }
+    var natPauses by remember { mutableStateOf(prefs.naturalPunctuationPauses) }
+
     var speechRate by remember { mutableFloatStateOf(prefs.speechRate) }
     var speechPitch by remember { mutableFloatStateOf(prefs.speechPitch) }
-    var loudness by remember { mutableIntStateOf(prefs.loudnessBoostDb) }
     var adaptiveSpeed by remember { mutableStateOf(prefs.adaptiveSpeedLongText) }
     var mediaBehavior by remember { mutableStateOf(prefs.mediaBehavior) }
     var chimeStyle by remember { mutableStateOf(prefs.chimeStyle) }
@@ -448,6 +460,81 @@ fun TemplateAndVoiceStudioScreen(prefs: AuralisPrefs, palette: AuralisPalette, i
         contentPadding = PaddingValues(top = 14.dp, bottom = 108.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // ৩০০% ব্রডকাস্ট ভলিউম ও স্টুডিও DSP কন্ট্রোল (সবার উপরে)
+        item {
+            NahimSignatureHeader(tr(isBn, "300% ব্রডকাস্ট ভলিউম ও ক্লিয়ার সাউন্ড", "300% Broadcast Volume & Clarity"), palette, isBn)
+            LuxuryGlassCard(palette = palette) {
+                Text(
+                    tr(isBn, "অ্যাপের নিজস্ব ভলিউম (Independent Volume): $indVolume%", "App Independent Volume: $indVolume%"),
+                    color = palette.primary, fontSize = 13.sp, fontWeight = FontWeight.Bold
+                )
+                Slider(
+                    value = indVolume.toFloat(),
+                    onValueChange = { indVolume = it.toInt(); prefs.independentVolumePct = indVolume },
+                    valueRange = 20f..200f,
+                    colors = SliderDefaults.colors(thumbColor = palette.primary, activeTrackColor = palette.primary)
+                )
+
+                Text(
+                    tr(isBn, "হার্ডওয়্যার প্রি-অ্যাম্প বুস্ট (Pre-Amp): +$preAmpDb dB", "Hardware Pre-Amp Boost: +$preAmpDb dB"),
+                    color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold
+                )
+                Slider(
+                    value = preAmpDb.toFloat(),
+                    onValueChange = { preAmpDb = it.toInt(); prefs.preAmpBoostDb = preAmpDb },
+                    valueRange = 0f..18f,
+                    colors = SliderDefaults.colors(thumbColor = palette.primary, activeTrackColor = palette.primary)
+                )
+
+                Text(
+                    tr(isBn, "ভোকাল ক্ল্যারিটি ফিল্টার (স্বর স্পষ্টতা): $clarityPct%", "Vocal Clarity Filter: $clarityPct%"),
+                    color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold
+                )
+                Slider(
+                    value = clarityPct.toFloat(),
+                    onValueChange = { clarityPct = it.toInt(); prefs.vocalClarityPct = clarityPct },
+                    valueRange = 0f..100f,
+                    colors = SliderDefaults.colors(thumbColor = palette.primary, activeTrackColor = palette.primary)
+                )
+
+                Spacer(Modifier.height(6.dp))
+                Text(tr(isBn, "ব্রডকাস্ট ইকুয়ালাইজার (EQ Preset)", "Broadcast EQ Preset"), color = palette.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    EqPreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = eqPreset == preset,
+                            onClick = { eqPreset = preset; prefs.eqPreset = preset },
+                            label = { Text(preset.name.replace("_", " "), fontSize = 11.sp) }
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(4.dp))
+                Text(tr(isBn, "সাউন্ড আউটপুট চ্যানেল (MEDIA-তে সর্বোচ্চ শক্তি)", "Audio Output Channel"), color = palette.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AudioOutputChannel.entries.forEach { ch ->
+                        FilterChip(
+                            selected = outChannel == ch,
+                            onClick = { outChannel = ch; prefs.audioOutputChannel = ch },
+                            label = { Text(ch.name, fontSize = 11.sp) }
+                        )
+                    }
+                }
+
+                LuxuryToggleRow(
+                    tr(isBn, "ফোনের ভলিউম কম থাকলেও স্বয়ংক্রিয়ভাবে জোরালো বলা", "Auto-Boost Hardware Stream While Speaking"),
+                    tr(isBn, "কথা শেষে ফোনের আগের ভলিউম ঠিক জায়গায় ফিরিয়ে দেবে", "Restores your phone volume right after speaking"),
+                    overrideHwVol, palette
+                ) { overrideHwVol = it; prefs.overrideHardwareVolume = it }
+
+                LuxuryToggleRow(
+                    tr(isBn, "স্বাভাবিক বিরতি ও কণ্ঠস্বর (Natural Pauses)", "Natural Punctuation Pauses"),
+                    tr(isBn, "দাঁড়ি/কমার পর একটু থেমে স্পষ্টভাবে পড়বে", "Adds clean breathing pauses between sentences"),
+                    natPauses, palette
+                ) { natPauses = it; prefs.naturalPunctuationPauses = it }
+            }
+        }
+
         item {
             NahimSignatureHeader(tr(isBn, "২-পার্ট লেখা ও টেস্ট স্টুডিও", "2-Part Template Studio"), palette, isBn)
             LuxuryGlassCard(palette = palette) {
@@ -475,7 +562,7 @@ fun TemplateAndVoiceStudioScreen(prefs: AuralisPrefs, palette: AuralisPalette, i
                 Spacer(Modifier.height(12.dp))
                 HorizontalDivider(color = palette.glassBorder)
                 Spacer(Modifier.height(10.dp))
-                Text(tr(isBn, "স্যান্ডবক্স প্রিভিউ (নিজের লেখা টেস্ট করুন)", "Live Sandbox Preview"), color = palette.secondary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Text(tr(isBn, "স্যান্ডবক্স প্রিভিউ (নিজের লেখা ও লাউড সাউন্ড টেস্ট)", "Live Broadcast Sandbox Preview"), color = palette.secondary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = sampleSender, onValueChange = { sampleSender = it }, label = { Text(tr(isBn, "প্রেরক", "Sender")) }, placeholder = { Text("Auralis") }, modifier = Modifier.weight(1f), singleLine = true, shape = RoundedCornerShape(14.dp))
@@ -485,13 +572,13 @@ fun TemplateAndVoiceStudioScreen(prefs: AuralisPrefs, palette: AuralisPalette, i
                 Button(
                     onClick = {
                         val sTitle = sampleSender.ifBlank { "Auralis" }
-                        val sBody = sampleBody.ifBlank { "This is a crystal clear voice notification preview." }
+                        val sBody = sampleBody.ifBlank { "This is a crystal clear broadcast volume preview." }
                         val res = AdvancedTextProcessor.process(prefs, "com.test", "Preview", sTitle, sBody, null, false)
                         if (res != null) {
                             StudioChimeEngine.playChime(prefs.chimeStyle, prefs.useAlarmChannelInSilent)
                             tts?.setSpeechRate(prefs.speechRate)
                             tts?.setPitch(prefs.speechPitch)
-                            tts?.speak(res.text, TextToSpeech.QUEUE_FLUSH, null, "sandbox")
+                            MasterAudioPipeline.speak(context = context, tts = tts, text = res.text, prefs = prefs)
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = palette.bgDeep),
@@ -499,13 +586,13 @@ fun TemplateAndVoiceStudioScreen(prefs: AuralisPrefs, palette: AuralisPalette, i
                 ) {
                     Icon(Icons.Rounded.PlayArrow, null)
                     Spacer(Modifier.width(6.dp))
-                    Text(tr(isBn, "টেস্ট ভয়েস শুনুন (NAHIM Engine)", "Play Preview (NAHIM Engine)"), fontWeight = FontWeight.Bold)
+                    Text(tr(isBn, "লাউড প্রিভিউ শুনুন (NAHIM Engine)", "Play Loud Preview (NAHIM Engine)"), fontWeight = FontWeight.Bold)
                 }
             }
         }
 
         item {
-            NahimSignatureHeader(tr(isBn, "স্টুডিও অডিও ও ভয়েস ইঞ্জিন", "Studio Audio & Voice"), palette, isBn)
+            NahimSignatureHeader(tr(isBn, "ভয়েস স্পিড, পিচ ও টোন", "Voice Speed, Pitch & Chime"), palette, isBn)
             LuxuryGlassCard(palette = palette) {
                 LuxuryToggleRow(tr(isBn, "ফোনের মেইন সিস্টেম ভয়েস ব্যবহার", "Use Phone Main System Voice"), tr(isBn, "মোবাইলে সেট করা মেইন ভয়েসই বাজবে", "Matches your System TTS voice"), sysVoice, palette) {
                     sysVoice = it; prefs.useSystemDefaultVoice = it
@@ -522,9 +609,6 @@ fun TemplateAndVoiceStudioScreen(prefs: AuralisPrefs, palette: AuralisPalette, i
 
                 Text(tr(isBn, "পিচ (Pitch): ${"%.1f".format(speechPitch)}", "Pitch: ${"%.1f".format(speechPitch)}"), color = palette.textPrimary, fontSize = 12.sp)
                 Slider(value = speechPitch, onValueChange = { speechPitch = it; prefs.speechPitch = it }, valueRange = 0.6f..1.6f, colors = SliderDefaults.colors(thumbColor = palette.primary, activeTrackColor = palette.primary))
-
-                Text(tr(isBn, "ক্ল্যারিটি ও লাউডনেস বুস্ট: ${loudness / 10}%", "Clarity Boost: ${loudness / 10}%"), color = palette.textPrimary, fontSize = 12.sp)
-                Slider(value = loudness.toFloat(), onValueChange = { loudness = it.toInt(); prefs.loudnessBoostDb = loudness }, valueRange = 0f..1000f, colors = SliderDefaults.colors(thumbColor = palette.primary, activeTrackColor = palette.primary))
 
                 Text(tr(isBn, "VIP মেসেজ রিপিট সংখ্যা: ${repeatCount}x", "Urgent VIP Repeat: ${repeatCount}x"), color = palette.textPrimary, fontSize = 12.sp)
                 Slider(value = repeatCount.toFloat(), onValueChange = { repeatCount = it.toInt(); prefs.repeatUrgentCount = repeatCount }, valueRange = 1f..3f, colors = SliderDefaults.colors(thumbColor = palette.primary, activeTrackColor = palette.primary))
@@ -710,6 +794,7 @@ fun AllSettingsAndLogsScreen(
     var netAlerts by remember { mutableStateOf(prefs.announceNetworkChange) }
     var ringerAlerts by remember { mutableStateOf(prefs.announceRingerChange) }
     var hourlyClock by remember { mutableStateOf(prefs.hourlyTimeChime) }
+    var dailyBrief by remember { mutableStateOf(prefs.dailyBriefingEnabled) }
     var vipWords by remember { mutableStateOf(prefs.vipKeywordsRaw) }
     var blackWords by remember { mutableStateOf(prefs.blacklistWordsRaw) }
     var logSearch by remember { mutableStateOf("") }
@@ -736,7 +821,7 @@ fun AllSettingsAndLogsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            NahimSignatureHeader(tr(isBn, "এলিট সেটিংস (৩৫০ সিস্টেম)", "Elite Control Center"), palette, isBn)
+            NahimSignatureHeader(tr(isBn, "এলিট সেটিংস (ফাইনাল v4.0)", "Elite Control Center"), palette, isBn)
             ExpandableSettingGroup(
                 title = tr(isBn, "৬টি লাক্সারি থিম ও বায়োমেট্রিক লক", "6 Luxury Themes & Biometric Lock"),
                 subtitle = tr(isBn, "লাইভ অরোরা থিম ও ফিঙ্গারপ্রিন্ট সুরক্ষা", "Aurora Themes & Fingerprint Lock"),
@@ -802,10 +887,11 @@ fun AllSettingsAndLogsScreen(
 
         item {
             ExpandableSettingGroup(
-                title = tr(isBn, "ব্যাটারি, কল, নেটওয়ার্ক ও ঘড়ি", "Battery, Call, Network & Clock"),
-                subtitle = tr(isBn, "ওভারহিট/কোল্ড, মিসড কল, রিংগার ও ঘড়ি", "Temp Alerts, Missed Call, Ringer, Clock"),
+                title = tr(isBn, "ব্যাটারি, কল, নেটওয়ার্ক ও মর্নিং ব্রিফিং", "Battery, Call, Network & Briefing"),
+                subtitle = tr(isBn, "সকালের ব্রিফিং, ওভারহিট, মিসড কল ও ঘড়ি", "Morning Briefing, Temp, Missed Call, Clock"),
                 icon = Icons.Rounded.BatteryChargingFull, palette = palette, isBn = isBn
             ) {
+                LuxuryToggleRow(tr(isBn, "সকালের ডেইলি ব্রিফিং (Morning Briefing)", "Morning Daily Briefing"), tr(isBn, "সকালে প্রথম আনলকে সময়, ব্যাটারি ও মিসড মেসেজ বলবে", "Speaks time, battery & missed alerts on first morning unlock"), dailyBrief, palette) { dailyBrief = it; prefs.dailyBriefingEnabled = it }
                 LuxuryToggleRow(tr(isBn, "ব্যাটারি লো / ফুল / তাপ সতর্কতা", "Battery Low/Full/Overheat/Cold"), tr(isBn, "১৫% লো, ১০০% ফুল ও ৪৩°C+ গরম হলে বলবে", "Smart thermal & charge alerts"), battAlerts, palette) { battAlerts = it; prefs.announceBatteryAlerts = it }
                 LuxuryToggleRow(tr(isBn, "চার্জার কানেক্ট/ডিসকানেক্ট", "Charger Connect/Disconnect"), tr(isBn, "চার্জার লাগালে ও খুললে বলবে", "Announces power plug state"), chargerAlerts, palette) { chargerAlerts = it; prefs.announceChargerState = it }
                 LuxuryToggleRow(tr(isBn, "ইনকামিং কলার নাম ঘোষণা", "Incoming Caller Name"), tr(isBn, "কল এলে কলারের নাম বলে দেবে", "Speaks caller name"), callerName, palette) { callerName = it; prefs.announceCallerName = it }
@@ -819,7 +905,7 @@ fun AllSettingsAndLogsScreen(
         item {
             ExpandableSettingGroup(
                 title = tr(isBn, "অফলাইন অ্যানালিটিক্স, ব্যাকআপ ও লগ", "Analytics, Backup & History"),
-                subtitle = tr(isBn, "শীর্ষ অ্যাপ চার্ট, JSON ব্যাকআপ ও সার্চ", "Top Apps Chart, Backup & Search"),
+                subtitle = tr(isBn, "Wavy চার্ট, JSON ব্যাকআপ ও সার্চ", "Wavy Chart, Backup & Search"),
                 icon = Icons.Rounded.History, palette = palette, isBn = isBn
             ) {
                 if (topStats.isNotEmpty()) {
@@ -861,7 +947,7 @@ fun AllSettingsAndLogsScreen(
                         HorizontalDivider(color = palette.glassBorder)
                     }
                 Spacer(Modifier.height(10.dp))
-                Text("Auralis v3.0.0 Immortal • Crafted with precision by NAHIM", color = palette.textSecondary, fontSize = 11.sp)
+                Text("Auralis v4.0.0 FINAL • Broadcast Audio & M3 Expressive • Crafted by NAHIM", color = palette.textSecondary, fontSize = 11.sp)
             }
         }
     }
