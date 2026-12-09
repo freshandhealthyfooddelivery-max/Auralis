@@ -21,6 +21,10 @@ class AuralisPrefs(context: Context) {
 
     val sp: SharedPreferences = context.getSharedPreferences("auralis_nahim_prefs", Context.MODE_PRIVATE)
 
+    var lastDiagnosticMsg: String
+        get() = sp.getString("last_diag_msg", "Ready • Enable Notification Access") ?: "Ready"
+        set(v) = sp.edit().putString("last_diag_msg", v).apply()
+
     var masterSwitch: Boolean
         get() = sp.getBoolean("master_switch", true)
         set(v) = sp.edit().putBoolean("master_switch", v).apply()
@@ -170,7 +174,7 @@ class AuralisPrefs(context: Context) {
         set(v) = sp.edit().putBoolean("use_system_default_voice", v).apply()
 
     var autoBilingualVoice: Boolean
-        get() = sp.getBoolean("auto_bilingual_voice", false)
+        get() = sp.getBoolean("auto_bilingual_voice", true)
         set(v) = sp.edit().putBoolean("auto_bilingual_voice", v).apply()
 
     var speechRate: Float
