@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Auralis</string>
+    <string name="widget_desc">Auralis 24/7 Voice Reader Quick Control by NAHIM</string>
+    <string name="widget_title">Auralis • NAHIM</string>
+    <string name="widget_default_status">Active 24/7</string>
+    <string name="widget_on">ON</string>
 </resources>
