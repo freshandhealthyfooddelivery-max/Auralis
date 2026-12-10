@@ -19,6 +19,7 @@ class HealthWatchdogWorker(
         if (prefs.masterSwitch) {
             ImmortalKeepAliveService.start(applicationContext)
             ImmortalKeepAliveService.ensureListenerBound(applicationContext)
+            ImmortalKeepAliveService.scheduleHeartbeat(applicationContext, 5 * 60 * 1000L)
         }
         return Result.success()
     }
@@ -27,7 +28,8 @@ class HealthWatchdogWorker(
         private const val WORK_NAME = "auralis_nahim_watchdog"
 
         fun schedule(context: Context) {
-            val request = PeriodicWorkRequestBuilder<HealthWatchdogWorker>(15, TimeUnit.MINUTES).build()
+            val request = PeriodicWorkRequestBuilder<HealthWatchdogWorker>(15, TimeUnit.MINUTES)
+                .build()
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                 WORK_NAME,
                 ExistingPeriodicWorkPolicy.KEEP,
