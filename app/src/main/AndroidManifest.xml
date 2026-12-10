@@ -57,10 +57,11 @@
             </intent-filter>
         </service>
 
+        <!-- শুধু specialUse: Android 15/16/17-এ ব্যাকগ্রাউন্ড/রিবুট থেকেও ব্লক হবে না -->
         <service
             android:name=".service.ImmortalKeepAliveService"
             android:exported="false"
-            android:foregroundServiceType="mediaPlayback|specialUse"
+            android:foregroundServiceType="specialUse"
             android:stopWithTask="false">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
