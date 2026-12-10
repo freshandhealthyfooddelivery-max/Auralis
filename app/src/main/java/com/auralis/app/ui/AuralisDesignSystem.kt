@@ -4,12 +4,29 @@ import android.graphics.Matrix
 import android.graphics.Path as AndroidPath
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.*
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -17,14 +34,27 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.VerifiedUser
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -131,12 +161,14 @@ fun tr(isBn: Boolean, bn: String, en: String) = if (isBn) bn else en
 fun AuroraMeshBackground(palette: AuralisPalette, modifier: Modifier = Modifier) {
     val inf = rememberInfiniteTransition(label = "aurora")
     val shift1 by inf.animateFloat(
-        initialValue = 0f, targetValue = 1f,
+        initialValue = 0f,
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(9000, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "s1"
     )
     val shift2 by inf.animateFloat(
-        initialValue = 1f, targetValue = 0f,
+        initialValue = 1f,
+        targetValue = 0f,
         animationSpec = infiniteRepeatable(tween(11500, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "s2"
     )
@@ -179,7 +211,8 @@ fun AuroraMeshBackground(palette: AuralisPalette, modifier: Modifier = Modifier)
 fun AuralisJewelLogo(palette: AuralisPalette, sizeDp: Dp = 44.dp) {
     val inf = rememberInfiniteTransition(label = "logo")
     val rot by inf.animateFloat(
-        initialValue = 0f, targetValue = 360f,
+        initialValue = 0f,
+        targetValue = 360f,
         animationSpec = infiniteRepeatable(tween(14000, easing = LinearEasing)),
         label = "rot"
     )
@@ -224,28 +257,37 @@ fun AuralisJewelLogo(palette: AuralisPalette, sizeDp: Dp = 44.dp) {
 fun AuralisPowerOrb(
     isActive: Boolean,
     palette: AuralisPalette,
+    isVoiceScheduledOff: Boolean = false,
     onClick: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
     val inf = rememberInfiniteTransition(label = "orb")
     val pulse by inf.animateFloat(
-        initialValue = 0f, targetValue = 1f,
+        initialValue = 0f,
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(2400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "pulse"
     )
     val rot by inf.animateFloat(
-        initialValue = 0f, targetValue = 360f,
+        initialValue = 0f,
+        targetValue = 360f,
         animationSpec = infiniteRepeatable(tween(11000, easing = LinearEasing)),
         label = "orbRot"
     )
     val wavePhase by inf.animateFloat(
-        initialValue = 0f, targetValue = (2f * PI).toFloat(),
+        initialValue = 0f,
+        targetValue = (2f * PI).toFloat(),
         animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing)),
         label = "wave"
     )
-    val mainCol by animateColorAsState(if (isActive) palette.primary else Color(0xFF475569), label = "col")
 
-    // Graphics Shapes 1.1.0: Circle <-> 12-Point Rounded Star Morph
+    val targetOrbColor = when {
+        !isActive -> Color(0xFF475569)
+        isVoiceScheduledOff -> Color(0xFFF59E0B)
+        else -> palette.primary
+    }
+    val mainCol by animateColorAsState(targetOrbColor, label = "col")
+
     val morph = remember {
         val circlePoly = RoundedPolygon.circle(numVertices = 12)
         val starPoly = RoundedPolygon.star(
@@ -276,7 +318,7 @@ fun AuralisPowerOrb(
                 if (isActive) {
                     drawCircle(
                         brush = Brush.radialGradient(
-                            colors = listOf(palette.primary.copy(alpha = 0.36f - 0.14f * pulse), Color.Transparent),
+                            colors = listOf(mainCol.copy(alpha = 0.34f - 0.14f * pulse), Color.Transparent),
                             center = center,
                             radius = (s * (0.46f + 0.04f * pulse)).coerceAtLeast(1f)
                         ),
@@ -285,7 +327,7 @@ fun AuralisPowerOrb(
                     )
                 }
 
-                val morphProgress = if (isActive) 0.25f + 0.75f * pulse else 0f
+                val morphProgress = if (isActive && !isVoiceScheduledOff) 0.25f + 0.75f * pulse else 0.15f
                 androidPath.rewind()
                 morph.toPath(morphProgress, androidPath)
                 matrix.reset()
@@ -306,8 +348,11 @@ fun AuralisPowerOrb(
                     drawPath(
                         path = composeMorphPath,
                         brush = Brush.sweepGradient(
-                            if (isActive) listOf(palette.primary, palette.secondary, palette.tertiary, palette.primary)
-                            else listOf(Color(0xFF334155), Color(0xFF475569), Color(0xFF334155))
+                            when {
+                                !isActive -> listOf(Color(0xFF334155), Color(0xFF475569), Color(0xFF334155))
+                                isVoiceScheduledOff -> listOf(Color(0xFFF59E0B), palette.secondary, Color(0xFFFBBF24), Color(0xFFF59E0B))
+                                else -> listOf(palette.primary, palette.secondary, palette.tertiary, palette.primary)
+                            }
                         ),
                         style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
                     )
@@ -315,9 +360,24 @@ fun AuralisPowerOrb(
             }
 
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Rounded.PowerSettingsNew, null, tint = if (isActive) Color.White else palette.textSecondary, modifier = Modifier.size(42.dp))
+                Icon(
+                    Icons.Rounded.PowerSettingsNew,
+                    null,
+                    tint = if (isActive) Color.White else palette.textSecondary,
+                    modifier = Modifier.size(42.dp)
+                )
                 Spacer(Modifier.height(2.dp))
-                Text(if (isActive) "APEX ON" else "STANDBY", color = mainCol, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.4.sp)
+                Text(
+                    when {
+                        !isActive -> "STANDBY"
+                        isVoiceScheduledOff -> "24/7 • MUTED"
+                        else -> "APEX ON"
+                    },
+                    color = mainCol,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 1.2.sp
+                )
             }
         }
 
@@ -325,11 +385,17 @@ fun AuralisPowerOrb(
             val bars = 24
             val step = size.width / bars
             for (i in 0 until bars) {
-                val norm = if (isActive) (0.30f + 0.70f * ((sin(wavePhase + i * 0.55f) + 1f) / 2f)) else 0.14f
+                val norm = if (isActive && !isVoiceScheduledOff) {
+                    0.30f + 0.70f * ((sin(wavePhase + i * 0.55f) + 1f) / 2f)
+                } else if (isActive && isVoiceScheduledOff) {
+                    0.18f
+                } else {
+                    0.12f
+                }
                 val barH = size.height * norm
                 val x = i * step + step * 0.3f
                 drawLine(
-                    brush = Brush.verticalGradient(listOf(palette.primary, palette.tertiary)),
+                    brush = Brush.verticalGradient(listOf(mainCol, palette.tertiary)),
                     start = Offset(x, (size.height - barH) / 2f),
                     end = Offset(x, (size.height + barH) / 2f),
                     strokeWidth = (step * 0.42f).coerceAtLeast(2f),
@@ -376,7 +442,13 @@ fun LuxuryGlassCard(
             .background(palette.glassSurface)
             .border(
                 width = 1.dp,
-                brush = Brush.linearGradient(listOf(palette.glassBorder, Color.White.copy(alpha = 0.06f), palette.secondary.copy(alpha = 0.25f))),
+                brush = Brush.linearGradient(
+                    listOf(
+                        palette.glassBorder,
+                        Color.White.copy(alpha = 0.06f),
+                        palette.secondary.copy(alpha = 0.25f)
+                    )
+                ),
                 shape = RoundedCornerShape(24.dp)
             )
             .padding(16.dp),
