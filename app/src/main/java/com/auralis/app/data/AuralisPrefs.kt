@@ -7,19 +7,46 @@ import com.auralis.app.engine.ChimeStyle
 import com.auralis.app.engine.EqPreset
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Calendar
+import java.util.Locale
+import java.util.UUID
 
 enum class SmartProfile { NORMAL, OFFICE, RIDING, NIGHT, DRIVING, STUDY }
 enum class ReadMode { TITLE_ONLY, FULL_MESSAGE, SMART_SUMMARY }
 enum class MediaBehavior { DUCK, PAUSE, IGNORE }
 enum class LuxuryTheme { SAPPHIRE_AURORA, EMERALD_PULSE, ROYAL_AMETHYST, ROSE_GOLD, OBSIDIAN_GOLD, ARCTIC_FROST }
 
+data class VoiceSchedule(
+    val id: String = UUID.randomUUID().toString(),
+    val label: String,
+    val startHour: Int,
+    val startMinute: Int,
+    val endHour: Int,
+    val endMinute: Int,
+    val days: Set<Int> = emptySet(), // Calendar.SUNDAY (1)..Calendar.SATURDAY (7), empty = every day
+    val enabled: Boolean = true,
+    val allowVipBreakthrough: Boolean = false
+)
+
 class AuralisPrefs(context: Context) {
     companion object {
         const val APP_NAME = "Auralis"
         const val CREATOR_NAME = "NAHIM"
+        private val logLock = Any()
+
+        fun formatTime12h(hour24: Int, minute: Int): String {
+            val h = when {
+                hour24 == 0 -> 12
+                hour24 > 12 -> hour24 - 12
+                else -> hour24
+            }
+            val amPm = if (hour24 < 12) "AM" else "PM"
+            return String.format(Locale.ENGLISH, "%d:%02d %s", h, minute, amPm)
+        }
     }
 
-    val sp: SharedPreferences = context.getSharedPreferences("auralis_nahim_prefs", Context.MODE_PRIVATE)
+    val sp: SharedPreferences = context.applicationContext
+        .getSharedPreferences("auralis_nahim_prefs", Context.MODE_PRIVATE)
 
     var lastDiagnosticMsg: String
         get() = sp.getString("last_diag_msg", "Ready • Enable Notification Access") ?: "Ready"
@@ -39,7 +66,9 @@ class AuralisPrefs(context: Context) {
 
     var luxuryTheme: LuxuryTheme
         get() = runCatching {
-            LuxuryTheme.valueOf(sp.getString("luxury_theme", LuxuryTheme.SAPPHIRE_AURORA.name) ?: LuxuryTheme.SAPPHIRE_AURORA.name)
+            LuxuryTheme.valueOf(
+                sp.getString("luxury_theme", LuxuryTheme.SAPPHIRE_AURORA.name) ?: LuxuryTheme.SAPPHIRE_AURORA.name
+            )
         }.getOrDefault(LuxuryTheme.SAPPHIRE_AURORA)
         set(v) = sp.edit().putString("luxury_theme", v.name).apply()
 
@@ -53,41 +82,145 @@ class AuralisPrefs(context: Context) {
 
     var activeProfile: SmartProfile
         get() = runCatching {
-            SmartProfile.valueOf(sp.getString("active_profile", SmartProfile.NORMAL.name) ?: SmartProfile.NORMAL.name)
+            SmartProfile.valueOf(
+                sp.getString("active_profile", SmartProfile.NORMAL.name) ?: SmartProfile.NORMAL.name
+            )
         }.getOrDefault(SmartProfile.NORMAL)
         set(v) = sp.edit().putString("active_profile", v.name).apply()
 
+    // Volume defaults to exact phone volume (100% + 0 dB + FLAT_PURE + NO hardware override)
+    // User can manually raise up to 300% + 18 dB when desired; zero automatic loudness inflation.
     var independentVolumePct: Int
-        get() = sp.getInt("ind_volume_pct", 145)
-        set(v) = sp.edit().putInt("ind_volume_pct", v).apply()
+        get() = sp.getInt("ind_volume_pct", 100).coerceIn(10, 300)
+        set(v) = sp.edit().putInt("ind_volume_pct", v.coerceIn(10, 300)).apply()
 
     var preAmpBoostDb: Int
-        get() = sp.getInt("preamp_boost_db", 10)
-        set(v) = sp.edit().putInt("preamp_boost_db", v).apply()
+        get() = sp.getInt("preamp_boost_db", 0).coerceIn(0, 18)
+        set(v) = sp.edit().putInt("preamp_boost_db", v.coerceIn(0, 18)).apply()
 
     var vocalClarityPct: Int
-        get() = sp.getInt("vocal_clarity_pct", 75)
-        set(v) = sp.edit().putInt("vocal_clarity_pct", v).apply()
+        get() = sp.getInt("vocal_clarity_pct", 0).coerceIn(0, 100)
+        set(v) = sp.edit().putInt("vocal_clarity_pct", v.coerceIn(0, 100)).apply()
 
     var eqPreset: EqPreset
         get() = runCatching {
-            EqPreset.valueOf(sp.getString("eq_preset", EqPreset.STUDIO_VOICE.name) ?: EqPreset.STUDIO_VOICE.name)
-        }.getOrDefault(EqPreset.STUDIO_VOICE)
+            EqPreset.valueOf(sp.getString("eq_preset", EqPreset.FLAT_PURE.name) ?: EqPreset.FLAT_PURE.name)
+        }.getOrDefault(EqPreset.FLAT_PURE)
         set(v) = sp.edit().putString("eq_preset", v.name).apply()
 
     var audioOutputChannel: AudioOutputChannel
         get() = runCatching {
-            AudioOutputChannel.valueOf(sp.getString("audio_out_channel", AudioOutputChannel.MEDIA.name) ?: AudioOutputChannel.MEDIA.name)
+            AudioOutputChannel.valueOf(
+                sp.getString("audio_out_channel", AudioOutputChannel.MEDIA.name) ?: AudioOutputChannel.MEDIA.name
+            )
         }.getOrDefault(AudioOutputChannel.MEDIA)
         set(v) = sp.edit().putString("audio_out_channel", v.name).apply()
 
     var overrideHardwareVolume: Boolean
-        get() = sp.getBoolean("override_hw_vol", true)
+        get() = sp.getBoolean("override_hw_vol", false)
         set(v) = sp.edit().putBoolean("override_hw_vol", v).apply()
 
     var naturalPunctuationPauses: Boolean
         get() = sp.getBoolean("natural_pauses", true)
         set(v) = sp.edit().putBoolean("natural_pauses", v).apply()
+
+    // Custom Voice Schedules (App keeps running 24/7, only voice mutes on schedule)
+    var voiceSchedulesEnabled: Boolean
+        get() = sp.getBoolean("voice_schedules_enabled", true)
+        set(v) = sp.edit().putBoolean("voice_schedules_enabled", v).apply()
+
+    var announceMissedAfterSchedule: Boolean
+        get() = sp.getBoolean("announce_missed_after_schedule", true)
+        set(v) = sp.edit().putBoolean("announce_missed_after_schedule", v).apply()
+
+    var wasInScheduleMute: Boolean
+        get() = sp.getBoolean("was_in_schedule_mute", false)
+        set(v) = sp.edit().putBoolean("was_in_schedule_mute", v).apply()
+
+    var lastActiveScheduleLabel: String
+        get() = sp.getString("last_active_sched_label", "") ?: ""
+        set(v) = sp.edit().putString("last_active_sched_label", v).apply()
+
+    fun getVoiceSchedules(): List<VoiceSchedule> {
+        val raw = sp.getString("voice_schedules_json", "[]") ?: "[]"
+        val list = mutableListOf<VoiceSchedule>()
+        runCatching {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val daysArr = o.optJSONArray("days")
+                val days = mutableSetOf<Int>()
+                if (daysArr != null) {
+                    for (d in 0 until daysArr.length()) {
+                        days.add(daysArr.getInt(d))
+                    }
+                }
+                list.add(
+                    VoiceSchedule(
+                        id = o.optString("id", UUID.randomUUID().toString()),
+                        label = o.optString("label", "Voice Mute"),
+                        startHour = o.optInt("startHour", 23).coerceIn(0, 23),
+                        startMinute = o.optInt("startMinute", 0).coerceIn(0, 59),
+                        endHour = o.optInt("endHour", 6).coerceIn(0, 23),
+                        endMinute = o.optInt("endMinute", 0).coerceIn(0, 59),
+                        days = days,
+                        enabled = o.optBoolean("enabled", true),
+                        allowVipBreakthrough = o.optBoolean("allowVip", false)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun saveVoiceSchedules(list: List<VoiceSchedule>) {
+        val arr = JSONArray()
+        list.forEach { s ->
+            val o = JSONObject().apply {
+                put("id", s.id)
+                put("label", s.label)
+                put("startHour", s.startHour)
+                put("startMinute", s.startMinute)
+                put("endHour", s.endHour)
+                put("endMinute", s.endMinute)
+                put("days", JSONArray(s.days.toList()))
+                put("enabled", s.enabled)
+                put("allowVip", s.allowVipBreakthrough)
+            }
+            arr.put(o)
+        }
+        sp.edit().putString("voice_schedules_json", arr.toString()).apply()
+    }
+
+    fun getActiveScheduleNow(cal: Calendar = Calendar.getInstance()): VoiceSchedule? {
+        if (!voiceSchedulesEnabled) return null
+        return getVoiceSchedules().firstOrNull { it.enabled && isTimeInSchedule(it, cal) }
+    }
+
+    fun isTimeInSchedule(schedule: VoiceSchedule, cal: Calendar = Calendar.getInstance()): Boolean {
+        val startMins = schedule.startHour * 60 + schedule.startMinute
+        val endMins = schedule.endHour * 60 + schedule.endMinute
+        if (startMins == endMins) return false
+
+        val nowMins = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val today = cal.get(Calendar.DAY_OF_WEEK)
+
+        return if (startMins < endMins) {
+            val dayMatch = schedule.days.isEmpty() || schedule.days.contains(today)
+            dayMatch && (nowMins in startMins until endMins)
+        } else {
+            // Cross-midnight window (e.g. 23:00 -> 06:30)
+            if (nowMins >= startMins) {
+                schedule.days.isEmpty() || schedule.days.contains(today)
+            } else if (nowMins < endMins) {
+                val yesterdayCal = (cal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -1) }
+                val yesterday = yesterdayCal.get(Calendar.DAY_OF_WEEK)
+                schedule.days.isEmpty() || schedule.days.contains(yesterday)
+            } else {
+                false
+            }
+        }
+    }
 
     var dailyBriefingEnabled: Boolean
         get() = sp.getBoolean("daily_briefing_on", true)
@@ -191,17 +324,17 @@ class AuralisPrefs(context: Context) {
 
     var mediaBehavior: MediaBehavior
         get() = runCatching {
-            MediaBehavior.valueOf(sp.getString("media_behavior", MediaBehavior.DUCK.name) ?: MediaBehavior.DUCK.name)
+            MediaBehavior.valueOf(
+                sp.getString("media_behavior", MediaBehavior.DUCK.name) ?: MediaBehavior.DUCK.name
+            )
         }.getOrDefault(MediaBehavior.DUCK)
         set(v) = sp.edit().putString("media_behavior", v.name).apply()
 
-    var loudnessBoostDb: Int
-        get() = sp.getInt("loudness_boost", 350)
-        set(v) = sp.edit().putInt("loudness_boost", v).apply()
-
     var chimeStyle: ChimeStyle
         get() = runCatching {
-            ChimeStyle.valueOf(sp.getString("chime_style", ChimeStyle.CRYSTAL_AURORA.name) ?: ChimeStyle.CRYSTAL_AURORA.name)
+            ChimeStyle.valueOf(
+                sp.getString("chime_style", ChimeStyle.CRYSTAL_AURORA.name) ?: ChimeStyle.CRYSTAL_AURORA.name
+            )
         }.getOrDefault(ChimeStyle.CRYSTAL_AURORA)
         set(v) = sp.edit().putString("chime_style", v.name).apply()
 
@@ -369,7 +502,7 @@ class AuralisPrefs(context: Context) {
         get() = sp.getInt("log_retention_days", 30)
         set(v) = sp.edit().putInt("log_retention_days", v).apply()
 
-    fun getBlockedApps(): Set<String> = sp.getStringSet("blocked_apps", emptySet()) ?: emptySet()
+    fun getBlockedApps(): Set<String> = sp.getStringSet("blocked_apps", emptySet())?.toSet() ?: emptySet()
     fun setBlockedApps(set: Set<String>) = sp.edit().putStringSet("blocked_apps", set).apply()
 
     fun getVipKeywords(): List<String> = vipKeywordsRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
@@ -393,7 +526,7 @@ class AuralisPrefs(context: Context) {
 
     data class LogEntry(val time: Long, val app: String, val title: String, val spoken: String)
 
-    fun getOfflineLogs(): List<LogEntry> {
+    fun getOfflineLogs(): List<LogEntry> = synchronized(logLock) {
         val arr = runCatching { JSONArray(sp.getString("offline_logs", "[]")) }.getOrDefault(JSONArray())
         val list = mutableListOf<LogEntry>()
         val cutoff = System.currentTimeMillis() - (logRetentionDays * 86_400_000L)
@@ -404,68 +537,82 @@ class AuralisPrefs(context: Context) {
                 list.add(LogEntry(t, o.optString("app"), o.optString("title"), o.optString("spoken")))
             }
         }
-        return list
+        list
     }
 
-    fun appendOfflineLog(appName: String, title: String, spokenText: String) {
-        val arr = runCatching { JSONArray(sp.getString("offline_logs", "[]")) }.getOrDefault(JSONArray())
-        val item = JSONObject().apply {
-            put("time", System.currentTimeMillis())
-            put("app", appName)
-            put("title", title)
-            put("spoken", spokenText)
+    fun appendOfflineLog(appName: String, title: String, spokenText: String, incrementSpokenCount: Boolean = true) {
+        synchronized(logLock) {
+            val arr = runCatching { JSONArray(sp.getString("offline_logs", "[]")) }.getOrDefault(JSONArray())
+            val item = JSONObject().apply {
+                put("time", System.currentTimeMillis())
+                put("app", appName)
+                put("title", title)
+                put("spoken", spokenText)
+            }
+            val newArr = JSONArray().apply {
+                put(item)
+                for (i in 0 until minOf(arr.length(), 199)) put(arr.get(i))
+            }
+            val edit = sp.edit().putString("offline_logs", newArr.toString())
+            if (incrementSpokenCount) {
+                val count = sp.getInt("total_spoken_count", 0) + 1
+                val statsObj = runCatching { JSONObject(sp.getString("app_stats_json", "{}")) }.getOrDefault(JSONObject())
+                statsObj.put(appName, statsObj.optInt(appName, 0) + 1)
+                edit.putInt("total_spoken_count", count)
+                edit.putString("app_stats_json", statsObj.toString())
+            }
+            edit.apply()
         }
-        val newArr = JSONArray().apply {
-            put(item)
-            for (i in 0 until minOf(arr.length(), 199)) put(arr.get(i))
-        }
-        val count = sp.getInt("total_spoken_count", 0) + 1
-        val statsObj = runCatching { JSONObject(sp.getString("app_stats_json", "{}")) }.getOrDefault(JSONObject())
-        statsObj.put(appName, statsObj.optInt(appName, 0) + 1)
-
-        sp.edit()
-            .putString("offline_logs", newArr.toString())
-            .putInt("total_spoken_count", count)
-            .putString("app_stats_json", statsObj.toString())
-            .apply()
     }
 
-    fun getTopAppStats(): List<Pair<String, Int>> {
+    fun getTopAppStats(): List<Pair<String, Int>> = synchronized(logLock) {
         val obj = runCatching { JSONObject(sp.getString("app_stats_json", "{}")) }.getOrDefault(JSONObject())
         val list = mutableListOf<Pair<String, Int>>()
         obj.keys().forEach { k -> list.add(k to obj.optInt(k, 0)) }
-        return list.sortedByDescending { it.second }.take(6)
+        list.sortedByDescending { it.second }.take(6)
     }
 
     fun getTotalSpokenCount(): Int = sp.getInt("total_spoken_count", 0)
-    fun clearAllLogs() = sp.edit().putString("offline_logs", "[]").putString("app_stats_json", "{}").apply()
+    fun clearAllLogs() = synchronized(logLock) {
+        sp.edit().putString("offline_logs", "[]").putString("app_stats_json", "{}").apply()
+    }
 
     fun applyProfilePreset(profile: SmartProfile) {
         activeProfile = profile
         when (profile) {
             SmartProfile.NORMAL -> {
-                readMode = ReadMode.FULL_MESSAGE; headphoneOnlyMode = false; privacyOnLockScreen = false; quietHoursEnabled = false; muteWhenScreenOn = false
-                eqPreset = EqPreset.STUDIO_VOICE
+                readMode = ReadMode.FULL_MESSAGE
+                headphoneOnlyMode = false
+                privacyOnLockScreen = false
+                quietHoursEnabled = false
+                muteWhenScreenOn = false
             }
             SmartProfile.OFFICE -> {
-                readMode = ReadMode.TITLE_ONLY; privacyOnLockScreen = true; headphoneOnlyMode = false; muteWhenScreenOn = true
-                eqPreset = EqPreset.SOFT_NIGHT
+                readMode = ReadMode.TITLE_ONLY
+                privacyOnLockScreen = true
+                headphoneOnlyMode = false
+                muteWhenScreenOn = true
             }
             SmartProfile.RIDING -> {
-                readMode = ReadMode.TITLE_ONLY; headphoneOnlyMode = true; shakeToStop = true; muteWhenScreenOn = false
-                eqPreset = EqPreset.STREET_LOUD
+                readMode = ReadMode.TITLE_ONLY
+                headphoneOnlyMode = true
+                shakeToStop = true
+                muteWhenScreenOn = false
             }
             SmartProfile.NIGHT -> {
-                quietHoursEnabled = true; privacyOnLockScreen = true
-                eqPreset = EqPreset.SOFT_NIGHT
+                quietHoursEnabled = true
+                privacyOnLockScreen = true
             }
             SmartProfile.DRIVING -> {
-                readMode = ReadMode.FULL_MESSAGE; headphoneOnlyMode = true; adaptiveSpeedLongText = true; shakeToStop = true
-                eqPreset = EqPreset.STREET_LOUD
+                readMode = ReadMode.FULL_MESSAGE
+                headphoneOnlyMode = true
+                adaptiveSpeedLongText = true
+                shakeToStop = true
             }
             SmartProfile.STUDY -> {
-                readMode = ReadMode.SMART_SUMMARY; muteWhenScreenOn = true; privacyOnLockScreen = true
-                eqPreset = EqPreset.SOFT_NIGHT
+                readMode = ReadMode.SMART_SUMMARY
+                muteWhenScreenOn = true
+                privacyOnLockScreen = true
             }
         }
     }
@@ -483,9 +630,14 @@ class AuralisPrefs(context: Context) {
         obj.put("preAmpBoostDb", preAmpBoostDb)
         obj.put("vocalClarityPct", vocalClarityPct)
         obj.put("eqPreset", eqPreset.name)
+        obj.put("audioOutputChannel", audioOutputChannel.name)
+        obj.put("overrideHardwareVolume", overrideHardwareVolume)
         obj.put("speechRate", speechRate.toDouble())
         obj.put("speechPitch", speechPitch.toDouble())
         obj.put("pronunciation", sp.getString("pronunciation_dict", "{}"))
+        obj.put("voiceSchedules", sp.getString("voice_schedules_json", "[]"))
+        obj.put("voiceSchedulesEnabled", voiceSchedulesEnabled)
+        obj.put("announceMissedAfterSchedule", announceMissedAfterSchedule)
         obj.put("vip", vipKeywordsRaw)
         obj.put("blacklist", blacklistWordsRaw)
         obj.put("trustedPhone", trustedPhoneNumber)
@@ -503,9 +655,14 @@ class AuralisPrefs(context: Context) {
         if (obj.has("preAmpBoostDb")) preAmpBoostDb = obj.getInt("preAmpBoostDb")
         if (obj.has("vocalClarityPct")) vocalClarityPct = obj.getInt("vocalClarityPct")
         if (obj.has("eqPreset")) eqPreset = EqPreset.valueOf(obj.getString("eqPreset"))
+        if (obj.has("audioOutputChannel")) audioOutputChannel = AudioOutputChannel.valueOf(obj.getString("audioOutputChannel"))
+        if (obj.has("overrideHardwareVolume")) overrideHardwareVolume = obj.getBoolean("overrideHardwareVolume")
         if (obj.has("speechRate")) speechRate = obj.getDouble("speechRate").toFloat()
         if (obj.has("speechPitch")) speechPitch = obj.getDouble("speechPitch").toFloat()
         if (obj.has("pronunciation")) sp.edit().putString("pronunciation_dict", obj.getString("pronunciation")).apply()
+        if (obj.has("voiceSchedules")) sp.edit().putString("voice_schedules_json", obj.getString("voiceSchedules")).apply()
+        if (obj.has("voiceSchedulesEnabled")) voiceSchedulesEnabled = obj.getBoolean("voiceSchedulesEnabled")
+        if (obj.has("announceMissedAfterSchedule")) announceMissedAfterSchedule = obj.getBoolean("announceMissedAfterSchedule")
         if (obj.has("vip")) vipKeywordsRaw = obj.getString("vip")
         if (obj.has("blacklist")) blacklistWordsRaw = obj.getString("blacklist")
         if (obj.has("trustedPhone")) trustedPhoneNumber = obj.getString("trustedPhone")
