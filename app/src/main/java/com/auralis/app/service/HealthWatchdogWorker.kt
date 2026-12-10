@@ -1,8 +1,6 @@
 package com.auralis.app.service
 
-import android.content.ComponentName
 import android.content.Context
-import android.service.notification.NotificationListenerService
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
@@ -19,11 +17,8 @@ class HealthWatchdogWorker(
     override fun doWork(): Result {
         val prefs = AuralisPrefs(applicationContext)
         if (prefs.masterSwitch) {
-            runCatching {
-                NotificationListenerService.requestRebind(
-                    ComponentName(applicationContext, AuralisListenerService::class.java)
-                )
-            }
+            ImmortalKeepAliveService.start(applicationContext)
+            ImmortalKeepAliveService.ensureListenerBound(applicationContext)
         }
         return Result.success()
     }
