@@ -22,6 +22,7 @@ import android.telecom.TelecomManager
 import android.telephony.SmsManager
 import androidx.core.content.ContextCompat
 import com.auralis.app.data.AuralisPrefs
+import com.auralis.app.engine.MasterAudioPipeline
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.PI
 import kotlin.math.sin
@@ -29,7 +30,8 @@ import kotlin.math.sin
 object AntiTheftManager {
 
     private val isSirenRunning = AtomicBoolean(false)
-    private var lastTriggerMs = 0L
+    @Volatile private var lastTriggerMs = 0L
+    @Volatile private var savedAlarmVolume: Int? = null
 
     fun isSirenActive(): Boolean = isSirenRunning.get()
 
@@ -39,7 +41,8 @@ object AntiTheftManager {
         if (now - lastTriggerMs < 15_000L) return
         lastTriggerMs = now
 
-        prefs.appendOfflineLog("SECURITY", "Anti-Theft Triggered", reason)
+        prefs.appendOfflineLog("SECURITY", "Anti-Theft Triggered", reason, incrementSpokenCount = false)
+        MasterAudioPipeline.stopAll(null)
         startSiren(context, prefs.antiTheftFlashStrobe)
         sendLocationSmsAndCall(context, prefs, reason)
     }
@@ -47,16 +50,16 @@ object AntiTheftManager {
     fun startSiren(context: Context, withFlashStrobe: Boolean = true) {
         if (!isSirenRunning.compareAndSet(false, true)) return
 
-        // ফোনের অ্যালার্ম ভলিউম সর্বোচ্চ করা (সাইলেন্ট থাকলেও বাজবে)
         runCatching {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            savedAlarmVolume = am.getStreamVolume(AudioManager.STREAM_ALARM)
             val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
             am.setStreamVolume(AudioManager.STREAM_ALARM, maxVol, 0)
         }
 
-        // ৪৮kHz উচ্চ শব্দের ইমার্জেন্সি ডুয়াল-টোন সাইরেন
-        Thread {
-            runCatching {
+        Thread({
+            var track: AudioTrack? = null
+            try {
                 val sampleRate = 48000
                 val minBuf = AudioTrack.getMinBufferSize(
                     sampleRate,
@@ -64,7 +67,7 @@ object AntiTheftManager {
                     AudioFormat.ENCODING_PCM_16BIT
                 ).coerceAtLeast(4800)
 
-                val track = AudioTrack.Builder()
+                track = AudioTrack.Builder()
                     .setAudioAttributes(
                         AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_ALARM)
@@ -85,24 +88,34 @@ object AntiTheftManager {
                 val chunk = ShortArray(2400)
                 var phase = 0.0
                 var tick = 0L
-                val maxTicks = (sampleRate * 180L) / chunk.size // সর্বোচ্চ ৩ মিনিট সুরক্ষা টাইমআউট
+                val maxTicks = (sampleRate * 180L) / chunk.size // 3-minute safety timeout
 
                 track.play()
                 while (isSirenRunning.get() && tick < maxTicks) {
                     val cyclePos = (tick % 20) / 20.0
-                    val freq = if (cyclePos < 0.5) 780.0 + (cyclePos * 2.0 * 700.0) else 1480.0 - ((cyclePos - 0.5) * 2.0 * 700.0)
+                    val freq = if (cyclePos < 0.5) {
+                        780.0 + (cyclePos * 2.0 * 700.0)
+                    } else {
+                        1480.0 - ((cyclePos - 0.5) * 2.0 * 700.0)
+                    }
                     for (i in chunk.indices) {
                         phase += 2.0 * PI * freq / sampleRate
                         chunk[i] = (sin(phase) * 0.95 * Short.MAX_VALUE).toInt().toShort()
                     }
-                    track.write(chunk, 0, chunk.size)
+                    val written = track.write(chunk, 0, chunk.size)
+                    if (written < 0) break
                     tick++
                 }
-                track.stop()
-                track.release()
+            } catch (_: Throwable) {
+            } finally {
+                runCatching {
+                    track?.stop()
+                    track?.release()
+                }
+                isSirenRunning.set(false)
+                setTorch(context, false)
             }
-            isSirenRunning.set(false)
-        }.start()
+        }, "AuralisTheftSiren").start()
 
         if (withFlashStrobe) {
             startFlashStrobe(context)
@@ -112,10 +125,17 @@ object AntiTheftManager {
     fun stopSiren(context: Context) {
         isSirenRunning.set(false)
         setTorch(context, false)
+        savedAlarmVolume?.let { prevVol ->
+            runCatching {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                am.setStreamVolume(AudioManager.STREAM_ALARM, prevVol, 0)
+            }
+            savedAlarmVolume = null
+        }
     }
 
     private fun startFlashStrobe(context: Context) {
-        Thread {
+        Thread({
             var state = false
             while (isSirenRunning.get()) {
                 state = !state
@@ -123,14 +143,15 @@ object AntiTheftManager {
                 runCatching { Thread.sleep(220L) }
             }
             setTorch(context, false)
-        }.start()
+        }, "AuralisStrobe").start()
     }
 
     private fun setTorch(context: Context, on: Boolean) {
         runCatching {
             val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
             for (id in cm.cameraIdList) {
-                val hasFlash = cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                val hasFlash = cm.getCameraCharacteristics(id)
+                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
                 if (hasFlash) {
                     cm.setTorchMode(id, on)
                     break
@@ -165,8 +186,14 @@ object AntiTheftManager {
     }
 
     private fun fetchBestLocation(context: Context, onResult: (Location?) -> Unit) {
-        val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasFine = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
         if (!hasFine && !hasCoarse) {
             onResult(null)
             return
@@ -174,17 +201,21 @@ object AntiTheftManager {
 
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
         val fallbackLoc = runCatching {
-            listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
-                .mapNotNull { p -> runCatching { lm.getLastKnownLocation(p) }.getOrNull() }
+            listOf(
+                LocationManager.GPS_PROVIDER,
+                LocationManager.NETWORK_PROVIDER,
+                LocationManager.PASSIVE_PROVIDER
+            ).mapNotNull { p -> runCatching { lm.getLastKnownLocation(p) }.getOrNull() }
                 .maxByOrNull { it.time }
         }.getOrNull()
 
-        val provider = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && lm.isProviderEnabled(LocationManager.FUSED_PROVIDER)) {
-            LocationManager.FUSED_PROVIDER
-        } else if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-            LocationManager.GPS_PROVIDER
-        } else {
-            LocationManager.NETWORK_PROVIDER
+        val provider = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && lm.isProviderEnabled(LocationManager.FUSED_PROVIDER) ->
+                LocationManager.FUSED_PROVIDER
+            lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ->
+                LocationManager.GPS_PROVIDER
+            else ->
+                LocationManager.NETWORK_PROVIDER
         }
 
         val delivered = AtomicBoolean(false)
