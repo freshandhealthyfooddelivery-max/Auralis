@@ -17,8 +17,8 @@ android {
         applicationId = "com.auralis.app"
         minSdk = 30
         targetSdk = 37
-        versionCode = 4
-        versionName = "4.0.0-FINAL-NAHIM"
+        versionCode = 5
+        versionName = "4.1.0-APEX-NAHIM"
     }
 
     signingConfigs {
@@ -40,6 +40,9 @@ android {
                 "proguard-rules.pro"
             )
         }
+        debug {
+            isMinifyEnabled = false
+        }
     }
 
     compileOptions {
@@ -49,6 +52,12 @@ android {
 
     buildFeatures {
         compose = true
+    }
+
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
     }
 }
 
