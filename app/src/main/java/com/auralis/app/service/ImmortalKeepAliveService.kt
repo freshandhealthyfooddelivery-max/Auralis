@@ -19,6 +19,7 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.text.TextUtils
 import androidx.core.app.NotificationCompat
+import com.auralis.app.MainActivity
 import com.auralis.app.R
 import com.auralis.app.data.AuralisPrefs
 import com.auralis.app.receiver.ImmortalReviveReceiver
@@ -31,7 +32,10 @@ class ImmortalKeepAliveService : Service() {
             val prefs = AuralisPrefs(applicationContext)
             if (prefs.masterSwitch) {
                 ensureListenerBound(applicationContext)
-                handler.postDelayed(this, 120_000L) // প্রতি ২ মিনিটে সেল্ফ-হিল চেক
+                if (prefs.immortalAnchorEnabled) {
+                    startAnchorNotification(prefs)
+                }
+                handler.postDelayed(this, 90_000L)
             }
         }
     }
@@ -46,38 +50,54 @@ class ImmortalKeepAliveService : Service() {
         }
 
         if (prefs.immortalAnchorEnabled) {
-            startAnchorNotification()
+            startAnchorNotification(prefs)
         }
 
         ensureListenerBound(applicationContext)
         scheduleHeartbeat(applicationContext, 5 * 60 * 1000L)
         handler.removeCallbacks(periodicCheck)
-        handler.postDelayed(periodicCheck, 120_000L)
+        handler.postDelayed(periodicCheck, 90_000L)
         return START_STICKY
     }
 
-    private fun startAnchorNotification() {
+    private fun startAnchorNotification(prefs: AuralisPrefs) {
         runCatching {
-            val channelId = "auralis_immortal_v2"
             val nm = getSystemService(NotificationManager::class.java)
-            if (nm.getNotificationChannel(channelId) == null) {
+            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
                 nm.createNotificationChannel(
                     NotificationChannel(
-                        channelId,
+                        CHANNEL_ID,
                         "Auralis 24/7 Immortal Guard",
                         NotificationManager.IMPORTANCE_LOW
                     ).apply {
                         setShowBadge(false)
                         enableLights(false)
                         enableVibration(false)
+                        setSound(null, null)
                     }
                 )
             }
 
-            val notification = NotificationCompat.Builder(this, channelId)
+            val openIntent = Intent(this, MainActivity::class.java)
+            val openPi = PendingIntent.getActivity(
+                this,
+                901,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val activeSchedule = prefs.getActiveScheduleNow()
+            val statusText = if (activeSchedule != null) {
+                "Running 24/7 • Voice Off (${activeSchedule.label} until ${AuralisPrefs.formatTime12h(activeSchedule.endHour, activeSchedule.endMinute)})"
+            } else {
+                "24/7 Immortal Shield Active"
+            }
+
+            val notification = NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_auralis_tile)
                 .setContentTitle("Auralis • NAHIM")
-                .setContentText("24/7 Immortal Shield Active")
+                .setContentText(statusText)
+                .setContentIntent(openPi)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .setOngoing(true)
@@ -85,9 +105,24 @@ class ImmortalKeepAliveService : Service() {
                 .build()
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(902, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                // Combines specialUse + mediaPlayback for Android 17 Background Audio WIU capability;
+                // falls back gracefully to specialUse if launched from a restricted background trigger.
+                runCatching {
+                    startForeground(
+                        NOTIF_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                    )
+                }.onFailure {
+                    startForeground(
+                        NOTIF_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    )
+                }
             } else {
-                startForeground(902, notification)
+                startForeground(NOTIF_ID, notification)
             }
         }
     }
@@ -95,7 +130,7 @@ class ImmortalKeepAliveService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         val prefs = AuralisPrefs(applicationContext)
         if (prefs.masterSwitch) {
-            scheduleReviveNow(applicationContext, 400L)
+            scheduleReviveNow(applicationContext, 450L)
         }
         super.onTaskRemoved(rootIntent)
     }
@@ -104,12 +139,14 @@ class ImmortalKeepAliveService : Service() {
         handler.removeCallbacks(periodicCheck)
         val prefs = AuralisPrefs(applicationContext)
         if (prefs.masterSwitch) {
-            scheduleReviveNow(applicationContext, 500L)
+            scheduleReviveNow(applicationContext, 550L)
         }
         super.onDestroy()
     }
 
     companion object {
+        const val CHANNEL_ID = "auralis_immortal_guard"
+        private const val NOTIF_ID = 902
         private const val REQ_REVIVE = 4401
         private const val REQ_HEARTBEAT = 4402
         @Volatile private var lastToggleRebindMs = 0L
@@ -127,6 +164,13 @@ class ImmortalKeepAliveService : Service() {
             }
         }
 
+        fun refreshNotification(context: Context) {
+            val prefs = AuralisPrefs(context)
+            if (prefs.masterSwitch && prefs.immortalAnchorEnabled) {
+                start(context)
+            }
+        }
+
         fun ensureListenerBound(context: Context) {
             val prefs = AuralisPrefs(context)
             if (!prefs.masterSwitch) return
@@ -136,20 +180,30 @@ class ImmortalKeepAliveService : Service() {
             if (!AuralisListenerService.isListenerBound) {
                 runCatching { NotificationListenerService.requestRebind(cn) }
                 val now = SystemClock.elapsedRealtime()
-                if (now - lastToggleRebindMs > 25_000L) {
+                if (now - lastToggleRebindMs > 30_000L) {
                     lastToggleRebindMs = now
-                    // Xiaomi/HyperOS আন-বাইন্ড করলে জোরপূর্বক রিকানেক্ট করা
                     runCatching {
                         val pm = context.packageManager
-                        pm.setComponentEnabledSetting(cn, PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)
-                        pm.setComponentEnabledSetting(cn, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP)
+                        pm.setComponentEnabledSetting(
+                            cn,
+                            PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                            PackageManager.DONT_KILL_APP
+                        )
+                        pm.setComponentEnabledSetting(
+                            cn,
+                            PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                            PackageManager.DONT_KILL_APP
+                        )
                     }
                 }
             }
         }
 
         private fun hasNotifAccess(context: Context): Boolean {
-            val flat = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners") ?: return false
+            val flat = Settings.Secure.getString(
+                context.contentResolver,
+                "enabled_notification_listeners"
+            ) ?: return false
             val cn = ComponentName(context, AuralisListenerService::class.java).flattenToString()
             return flat.split(":").any { TextUtils.equals(it, cn) }
         }
@@ -167,7 +221,9 @@ class ImmortalKeepAliveService : Service() {
                 val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
                 val intent = Intent(context, ImmortalReviveReceiver::class.java)
                 val pi = PendingIntent.getBroadcast(
-                    context, reqCode, intent,
+                    context,
+                    reqCode,
+                    intent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
                 val triggerAt = SystemClock.elapsedRealtime() + delayMs
