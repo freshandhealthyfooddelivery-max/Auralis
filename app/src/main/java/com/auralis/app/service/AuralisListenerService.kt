@@ -3,11 +3,14 @@ package com.auralis.app.service
 import android.Manifest
 import android.app.KeyguardManager
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.content.*
+import android.app.Person
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.content.pm.ServiceInfo
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -17,7 +20,13 @@ import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
-import android.os.*
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.ContactsContract
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -25,9 +34,7 @@ import android.speech.tts.TextToSpeech
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
-import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import com.auralis.app.R
 import com.auralis.app.data.AuralisPrefs
 import com.auralis.app.data.SmartProfile
 import com.auralis.app.engine.AdvancedTextProcessor
@@ -45,6 +52,12 @@ import kotlin.math.sqrt
 
 class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnInitListener, SensorEventListener {
 
+    companion object {
+        @Volatile
+        var isListenerBound: Boolean = false
+            private set
+    }
+
     private lateinit var prefs: AuralisPrefs
     private lateinit var audioManager: AudioManager
     private lateinit var powerManager: PowerManager
@@ -52,13 +65,13 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
     private lateinit var connectivityManager: ConnectivityManager
     private lateinit var telephonyManager: TelephonyManager
 
-    private var tts: TextToSpeech? = null
+    @Volatile private var tts: TextToSpeech? = null
     @Volatile private var isTtsReady = false
     @Volatile private var isTtsInitializing = false
     private var ttsInitStartedAtMs = 0L
     private var defaultSystemLocale: Locale = Locale.getDefault()
 
-    private val pendingSpeech = mutableListOf<Pair<String, Boolean>>()
+    private val pendingSpeech = mutableListOf<Triple<String, Boolean, Boolean>>() // text, isBn, retried
     private val pendingLock = Any()
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -68,7 +81,9 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
     private val lastAppSpokenTime = ConcurrentHashMap<String, Long>()
     private val lastAppHash = ConcurrentHashMap<String, Int>()
     private val burstCounterMap = ConcurrentHashMap<String, MutableList<Long>>()
+    private val burstCooldownMap = ConcurrentHashMap<String, Long>()
     private val missedNightBuffer = mutableListOf<String>()
+    private val missedScheduleBuffer = mutableListOf<String>()
 
     private var announcedLowPct = false
     private var announcedFullPct = false
@@ -94,7 +109,10 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
                     }
                 }
                 Intent.ACTION_USER_PRESENT -> deliverMorningBriefingIfReady()
-                Intent.ACTION_TIME_TICK -> checkHourlyTimeChime()
+                Intent.ACTION_TIME_TICK -> {
+                    syncScheduleTransition()
+                    checkHourlyTimeChime()
+                }
                 AudioManager.RINGER_MODE_CHANGED_ACTION -> handleRingerModeChange()
             }
         }
@@ -124,16 +142,14 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         HealthWatchdogWorker.schedule(applicationContext)
         if (prefs.masterSwitch) {
             ImmortalKeepAliveService.start(applicationContext)
-            ImmortalKeepAliveService.scheduleHeartbeat(applicationContext, 10 * 60 * 1000L)
-        }
-        if (Build.VERSION.SDK_INT >= 37) {
-            startSilentMediaChannelForApi37()
+            ImmortalKeepAliveService.scheduleHeartbeat(applicationContext, 5 * 60 * 1000L)
         }
     }
 
+    @Synchronized
     private fun initTtsEngine(force: Boolean = false) {
         val now = SystemClock.elapsedRealtime()
-        if (!force && isTtsInitializing && (now - ttsInitStartedAtMs) < 5000L) return
+        if (!force && isTtsInitializing && (now - ttsInitStartedAtMs) < 7000L) return
         isTtsInitializing = true
         ttsInitStartedAtMs = now
         isTtsReady = false
@@ -165,48 +181,27 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         if (prefs.masterSwitch) {
             ImmortalKeepAliveService.start(applicationContext)
         }
-        if (Build.VERSION.SDK_INT >= 37) {
-            startSilentMediaChannelForApi37()
-        }
         return START_STICKY
-    }
-
-    private fun startSilentMediaChannelForApi37() {
-        runCatching {
-            val channelId = "auralis_audio_37"
-            val nm = getSystemService(NotificationManager::class.java)
-            if (nm.getNotificationChannel(channelId) == null) {
-                nm.createNotificationChannel(
-                    NotificationChannel(channelId, "Auralis Engine", NotificationManager.IMPORTANCE_MIN).apply {
-                        setShowBadge(false)
-                    }
-                )
-            }
-            val n = NotificationCompat.Builder(this, channelId)
-                .setSmallIcon(R.drawable.ic_auralis_tile)
-                .setContentTitle("Auralis • NAHIM")
-                .setPriority(NotificationCompat.PRIORITY_MIN)
-                .setSilent(true)
-                .build()
-            startForeground(701, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-        }
     }
 
     override fun onListenerConnected() {
         super.onListenerConnected()
-        prefs.lastDiagnosticMsg = "Listener Connected • Ready"
+        isListenerBound = true
+        syncScheduleTransition()
+        prefs.lastDiagnosticMsg = buildReadyDiagnostic()
         ensureSystemMonitorsRegistered()
         HealthWatchdogWorker.schedule(applicationContext)
         if (prefs.masterSwitch) {
             ImmortalKeepAliveService.start(applicationContext)
         }
-        if (!isTtsReady && !isTtsInitializing) {
+        if (!isTtsReady) {
             initTtsEngine(force = false)
         }
         if (prefs.antiTheftMotionGuardArmed) startMotionGuardSensor()
     }
 
     override fun onListenerDisconnected() {
+        isListenerBound = false
         prefs.lastDiagnosticMsg = "Listener Reconnecting..."
         stopAllSensors()
         super.onListenerDisconnected()
@@ -232,13 +227,13 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
             if (tts?.language == null) {
                 runCatching { tts?.language = defaultSystemLocale }
             }
-            prefs.lastDiagnosticMsg = "Listener & Voice Engine Ready"
+            prefs.lastDiagnosticMsg = buildReadyDiagnostic()
             val queued = synchronized(pendingLock) {
                 val copy = pendingSpeech.toList()
                 pendingSpeech.clear()
                 copy
             }
-            queued.forEach { (txt, bn) -> enqueueSpeech(txt, bn) }
+            queued.forEach { (txt, bn, retried) -> enqueueSpeech(txt, bn, retried) }
         } else {
             isTtsReady = false
             prefs.lastDiagnosticMsg = "TTS Init Failed ($status) — Check Phone TTS"
@@ -249,7 +244,12 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         super.onNotificationPosted(sbn)
         if (sbn == null || !prefs.masterSwitch) return
         if (System.currentTimeMillis() < prefs.pausedUntilMs) return
-        if (sbn.packageName == packageName || isCallActive || AntiTheftManager.isSirenActive()) return
+        if (sbn.packageName == packageName || isCallOngoing() || AntiTheftManager.isSirenActive()) return
+
+        // Keep TTS healthy in long background sessions
+        if (!isTtsReady) {
+            initTtsEngine(force = false)
+        }
 
         val notification = sbn.notification
         if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
@@ -267,19 +267,8 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
 
         val appName = getAppLabel(sbn.packageName)
 
-        if (prefs.burstSummarizerEnabled) {
-            val times = burstCounterMap.getOrPut(sbn.packageName) { mutableListOf() }
-            times.removeAll { now - it > 8_000L }
-            times.add(now)
-            if (times.size == 4) {
-                lastAppSpokenTime[sbn.packageName] = now
-                enqueueSpeech("Multiple new messages from $appName", false)
-                return
-            } else if (times.size > 4) {
-                return
-            }
-        }
-
+        // Check Custom Voice Schedules first (App keeps running 24/7, only voice mutes during schedule)
+        val activeSchedule = prefs.getActiveScheduleNow()
         val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
         val processed = AdvancedTextProcessor.process(
             prefs = prefs,
@@ -291,10 +280,26 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
             isScreenLocked = keyguard.isKeyguardLocked
         ) ?: return
 
+        if (activeSchedule != null) {
+            prefs.wasInScheduleMute = true
+            prefs.lastActiveScheduleLabel = activeSchedule.label
+            if (!(activeSchedule.allowVipBreakthrough && processed.isUrgentVip)) {
+                prefs.appendOfflineLog("$appName [Scheduled Mute]", title, processed.text, incrementSpokenCount = false)
+                if (missedScheduleBuffer.size < 50) missedScheduleBuffer.add("$appName: $title")
+                prefs.lastDiagnosticMsg =
+                    "Running 24/7 • Voice Off (${activeSchedule.label} until ${AuralisPrefs.formatTime12h(activeSchedule.endHour, activeSchedule.endMinute)})"
+                ImmortalKeepAliveService.refreshNotification(applicationContext)
+                AuralisWidgetProvider.refreshAll(applicationContext)
+                return
+            }
+        } else {
+            syncScheduleTransition()
+        }
+
         if (!processed.isUrgentVip) {
             if (isQuietHoursActive() || prefs.activeProfile == SmartProfile.NIGHT) {
-                missedNightBuffer.add("$appName: $title")
-                prefs.lastDiagnosticMsg = "Muted: Quiet Hours"
+                if (missedNightBuffer.size < 50) missedNightBuffer.add("$appName: $title")
+                prefs.lastDiagnosticMsg = "Running 24/7 • Quiet Hours"
                 return
             }
             if (prefs.respectSystemDnd && isSystemDndActive()) {
@@ -315,49 +320,93 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
             }
         }
 
+        if (prefs.burstSummarizerEnabled) {
+            val times = burstCounterMap.getOrPut(sbn.packageName) { mutableListOf() }
+            times.removeAll { now - it > 8_000L }
+            times.add(now)
+            val lastBurst = burstCooldownMap[sbn.packageName] ?: 0L
+            if (times.size >= 4 && (now - lastBurst) > 12_000L) {
+                burstCooldownMap[sbn.packageName] = now
+                times.clear()
+                lastAppSpokenTime[sbn.packageName] = now
+                acquireWakeLock()
+                enqueueSpeech("Multiple new messages from $appName", isBangla = false, alreadyRetried = false)
+                return
+            }
+        }
+
         lastAppSpokenTime[sbn.packageName] = now
         lastAppHash[sbn.packageName] = contentHash
-        prefs.appendOfflineLog(appName, title, processed.text)
+        prefs.appendOfflineLog(appName, title, processed.text, incrementSpokenCount = true)
         prefs.lastDiagnosticMsg = "Last Spoken: $appName"
         AuralisWidgetProvider.refreshAll(applicationContext)
 
         val repeatCount = if (processed.isUrgentVip) prefs.repeatUrgentCount.coerceIn(1, 3) else 1
         val finalDelay = maxOf(prefs.delayBeforeSpeakMs, prefs.screenOnGraceDelayMs)
 
+        // Acquire WakeLock BEFORE delay so Doze mode never swallows delayed playback
+        acquireWakeLock()
         mainHandler.postDelayed({
-            if (!processed.isUrgentVip && prefs.muteWhenScreenOn && powerManager.isInteractive) return@postDelayed
+            if (!prefs.masterSwitch || isCallOngoing()) {
+                finishSpeechCleanup()
+                return@postDelayed
+            }
+            if (!processed.isUrgentVip && prefs.muteWhenScreenOn && powerManager.isInteractive) {
+                finishSpeechCleanup()
+                return@postDelayed
+            }
             repeat(repeatCount) {
-                enqueueSpeech(processed.text, processed.isBanglaDominant)
+                enqueueSpeech(processed.text, processed.isBanglaDominant, alreadyRetried = false)
             }
         }, finalDelay)
     }
 
     private fun extractNotificationContent(notification: Notification): Triple<String, String, String?> {
-        val extras = notification.extras
+        val extras = notification.extras ?: return Triple("", "", null)
         var title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim() ?: ""
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()
         val normalText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()
         val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim()
-        var body = bigText?.takeIf { it.isNotEmpty() } ?: normalText ?: subText ?: ""
+        val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.lastOrNull()?.toString()?.trim()
+
+        var body = bigText?.takeIf { it.isNotEmpty() }
+            ?: normalText?.takeIf { it.isNotEmpty() }
+            ?: textLines?.takeIf { it.isNotEmpty() }
+            ?: subText
+            ?: ""
         val convoTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim()
 
-        // WhatsApp / Messenger / Telegram MessagingStyle থেকে আসল মেসেজ বের করা
         @Suppress("DEPRECATION")
-        val msgArray = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+        val msgArray = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            extras.getParcelableArray(Notification.EXTRA_MESSAGES, Bundle::class.java)
+        } else {
+            extras.getParcelableArray(Notification.EXTRA_MESSAGES)?.filterIsInstance<Bundle>()?.toTypedArray()
+        }
+
         if (!msgArray.isNullOrEmpty()) {
-            val lastBundle = msgArray.lastOrNull() as? Bundle
-            val msgText = lastBundle?.getCharSequence("text")?.toString()?.trim()
-            val msgSender = lastBundle?.getCharSequence("sender")?.toString()?.trim()
-            if (!msgText.isNullOrBlank()) body = msgText
-            if (!msgSender.isNullOrBlank() && title.isBlank()) title = msgSender
+            val lastBundle = msgArray.lastOrNull()
+            if (lastBundle != null) {
+                val msgText = lastBundle.getCharSequence("text")?.toString()?.trim()
+                val legacySender = lastBundle.getCharSequence("sender")?.toString()?.trim()
+                val personSender = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    lastBundle.getParcelable("sender_person", Person::class.java)?.name?.toString()?.trim()
+                } else {
+                    @Suppress("DEPRECATION")
+                    lastBundle.getParcelable<Person>("sender_person")?.name?.toString()?.trim()
+                }
+                val resolvedSender = personSender?.takeIf { it.isNotEmpty() } ?: legacySender
+                if (!msgText.isNullOrBlank()) body = msgText
+                if (!resolvedSender.isNullOrBlank() && title.isBlank()) title = resolvedSender
+            }
         }
         return Triple(title, body, convoTitle)
     }
 
-    private fun enqueueSpeech(text: String, isBangla: Boolean) {
+    private fun enqueueSpeech(text: String, isBangla: Boolean, alreadyRetried: Boolean) {
         if (!isTtsReady || tts == null) {
             synchronized(pendingLock) {
-                if (pendingSpeech.size < 10) pendingSpeech.add(text to isBangla)
+                if (pendingSpeech.size < 12) pendingSpeech.add(Triple(text, isBangla, alreadyRetried))
             }
             if (!isTtsInitializing) {
                 initTtsEngine(force = false)
@@ -368,13 +417,13 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
 
         val chime = prefs.chimeStyle
         if (chime != ChimeStyle.OFF) {
-            StudioChimeEngine.playChime(chime, prefs.useAlarmChannelInSilent)
+            StudioChimeEngine.playChime(chime, prefs)
         }
 
-        val chimeWait = if (chime != ChimeStyle.OFF) 340L else 20L
+        val chimeWait = if (chime != ChimeStyle.OFF) 330L else 20L
         mainHandler.postDelayed({
-            if (!prefs.masterSwitch) {
-                releaseWakeLock()
+            if (!prefs.masterSwitch || isCallOngoing()) {
+                finishSpeechCleanup()
                 return@postDelayed
             }
 
@@ -382,12 +431,18 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
             if (engine != null) {
                 val bnLocale = Locale.forLanguageTag("bn-BD")
                 if (isBangla && (prefs.autoBilingualVoice || defaultSystemLocale.language != "bn")) {
-                    val avail = engine.isLanguageAvailable(bnLocale)
+                    val avail = runCatching { engine.isLanguageAvailable(bnLocale) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
                     if (avail >= TextToSpeech.LANG_AVAILABLE) {
-                        engine.language = bnLocale
+                        runCatching { engine.language = bnLocale }
                     }
                 } else if (!isBangla) {
-                    engine.language = if (defaultSystemLocale.language == "bn" && prefs.autoBilingualVoice) Locale.ENGLISH else defaultSystemLocale
+                    runCatching {
+                        engine.language = if (defaultSystemLocale.language == "bn" && prefs.autoBilingualVoice) {
+                            Locale.ENGLISH
+                        } else {
+                            defaultSystemLocale
+                        }
+                    }
                 }
 
                 val rate = if (prefs.adaptiveSpeedLongText && text.length > 140) {
@@ -395,13 +450,17 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
                 } else {
                     prefs.speechRate
                 }
-                engine.setSpeechRate(rate)
-                engine.setPitch(prefs.speechPitch)
+                runCatching {
+                    engine.setSpeechRate(rate)
+                    engine.setPitch(prefs.speechPitch)
+                }
             }
 
             val naturalText = if (prefs.naturalPunctuationPauses) {
                 text.replace("। ", ". ").replace(", ", ", ")
-            } else text
+            } else {
+                text
+            }
 
             MasterAudioPipeline.speak(
                 context = applicationContext,
@@ -411,17 +470,84 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
                 onStart = {
                     isSpeakingNow = true
                     if (prefs.shakeToStop || prefs.faceDownMute || prefs.antiTheftMotionGuardArmed) {
-                        startAccelerometer()
+                        mainHandler.post { startAccelerometer() }
                     }
                 },
-                onComplete = { finishSpeechCleanup() }
+                onComplete = { finishSpeechCleanup() },
+                onEngineError = {
+                    if (!alreadyRetried) {
+                        prefs.lastDiagnosticMsg = "Rebinding Voice Engine..."
+                        synchronized(pendingLock) {
+                            if (pendingSpeech.size < 12) pendingSpeech.add(Triple(text, isBangla, true))
+                        }
+                        mainHandler.post { initTtsEngine(force = true) }
+                    } else {
+                        prefs.lastDiagnosticMsg = "Voice Engine Error — Check System TTS"
+                    }
+                }
             )
         }, chimeWait)
     }
 
     fun speakSystemAlert(message: String) {
-        if (!prefs.masterSwitch || isQuietHoursActive() || isCallActive || AntiTheftManager.isSirenActive()) return
-        enqueueSpeech(message, isBangla = false)
+        if (!prefs.masterSwitch || isCallOngoing() || AntiTheftManager.isSirenActive()) return
+        if (prefs.getActiveScheduleNow() != null || isQuietHoursActive()) return
+        enqueueSpeech(message, isBangla = false, alreadyRetried = false)
+    }
+
+    private fun syncScheduleTransition() {
+        val activeSchedule = prefs.getActiveScheduleNow()
+        if (activeSchedule != null) {
+            if (!prefs.wasInScheduleMute || prefs.lastActiveScheduleLabel != activeSchedule.label) {
+                prefs.wasInScheduleMute = true
+                prefs.lastActiveScheduleLabel = activeSchedule.label
+                prefs.lastDiagnosticMsg =
+                    "Running 24/7 • Voice Off (${activeSchedule.label} until ${AuralisPrefs.formatTime12h(activeSchedule.endHour, activeSchedule.endMinute)})"
+                ImmortalKeepAliveService.refreshNotification(applicationContext)
+                AuralisWidgetProvider.refreshAll(applicationContext)
+            }
+        } else if (prefs.wasInScheduleMute) {
+            val endedLabel = prefs.lastActiveScheduleLabel.ifBlank { "Scheduled mute" }
+            prefs.wasInScheduleMute = false
+            prefs.lastActiveScheduleLabel = ""
+            prefs.lastDiagnosticMsg = buildReadyDiagnostic()
+            ImmortalKeepAliveService.refreshNotification(applicationContext)
+            AuralisWidgetProvider.refreshAll(applicationContext)
+
+            val missedCount = missedScheduleBuffer.size
+            missedScheduleBuffer.clear()
+            if (prefs.masterSwitch && prefs.announceMissedAfterSchedule && missedCount > 0 && !isQuietHoursActive()) {
+                enqueueSpeech(
+                    "$endedLabel ended. You had $missedCount notifications while voice was scheduled off.",
+                    isBangla = false,
+                    alreadyRetried = false
+                )
+            }
+        }
+    }
+
+    private fun buildReadyDiagnostic(): String {
+        val activeSchedule = prefs.getActiveScheduleNow()
+        return if (activeSchedule != null) {
+            "Running 24/7 • Voice Off (${activeSchedule.label} until ${AuralisPrefs.formatTime12h(activeSchedule.endHour, activeSchedule.endMinute)})"
+        } else if (isTtsReady) {
+            "Listener & Voice Engine Ready"
+        } else {
+            "Listener Connected • Warming Voice"
+        }
+    }
+
+    private fun isCallOngoing(): Boolean {
+        val mode = audioManager.mode
+        if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION) return true
+        if (isCallActive && ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
+            @Suppress("DEPRECATION")
+            val state = runCatching { telephonyManager.callState }.getOrDefault(TelephonyManager.CALL_STATE_IDLE)
+            if (state == TelephonyManager.CALL_STATE_IDLE) {
+                isCallActive = false
+            }
+        }
+        return isCallActive
     }
 
     private fun handleBatteryChanged(intent: Intent) {
@@ -492,12 +618,12 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
                 finishSpeechCleanup()
             }
             TelephonyManager.CALL_STATE_IDLE -> {
+                isCallActive = false
                 if (wasRinging && prefs.announceMissedCall && prefs.masterSwitch) {
                     val missedFrom = lastCallerName ?: "someone"
                     speakSystemAlert("Missed call from $missedFrom")
                 }
                 wasRinging = false
-                isCallActive = false
             }
         }
     }
@@ -557,9 +683,11 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
     private fun finishSpeechCleanup() {
-        isSpeakingNow = false
-        stopAllSensors()
-        releaseWakeLock()
+        if (!MasterAudioPipeline.isBusy()) {
+            isSpeakingNow = false
+            mainHandler.post { stopAllSensors() }
+            releaseWakeLock()
+        }
     }
 
     private fun isHeadsetOrBluetoothConnected(): Boolean {
@@ -600,7 +728,7 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
     }
 
     private fun deliverMorningBriefingIfReady() {
-        if (!prefs.masterSwitch || isQuietHoursActive()) return
+        if (!prefs.masterSwitch || isQuietHoursActive() || prefs.getActiveScheduleNow() != null) return
         val missedCount = missedNightBuffer.size
         if (missedCount > 0) missedNightBuffer.clear()
 
@@ -630,7 +758,10 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
             }
             if (audioManager.ringerMode != AudioManager.RINGER_MODE_SILENT) speakSystemAlert(modeText)
         }
-        if (audioManager.ringerMode == AudioManager.RINGER_MODE_SILENT && prefs.activeProfile != SmartProfile.NIGHT) {
+        if (audioManager.ringerMode == AudioManager.RINGER_MODE_SILENT &&
+            prefs.activeProfile != SmartProfile.NIGHT &&
+            !prefs.useAlarmChannelInSilent
+        ) {
             MasterAudioPipeline.stopAll(tts)
         }
     }
@@ -640,22 +771,29 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
     }.getOrDefault("App")
 
     private fun acquireWakeLock() {
-        if (wakeLock == null) wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Auralis::VoiceWake")
-        if (wakeLock?.isHeld == false) wakeLock?.acquire(40_000L)
+        if (wakeLock == null) {
+            wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Auralis::VoiceWake")
+        }
+        if (wakeLock?.isHeld == false) {
+            wakeLock?.acquire(45_000L)
+        }
     }
 
     private fun releaseWakeLock() {
-        if (wakeLock?.isHeld == true) wakeLock?.release()
+        if (wakeLock?.isHeld == true) {
+            runCatching { wakeLock?.release() }
+        }
     }
 
     override fun onDestroy() {
+        isListenerBound = false
         if (monitorsRegistered) {
             runCatching { unregisterReceiver(systemEventsReceiver) }
             runCatching { connectivityManager.unregisterNetworkCallback(networkCallback) }
             monitorsRegistered = false
         }
         MasterAudioPipeline.stopAll(tts)
-        tts?.shutdown()
+        runCatching { tts?.shutdown() }
         finishSpeechCleanup()
         if (prefs.masterSwitch) {
             ImmortalKeepAliveService.scheduleReviveNow(applicationContext, 600L)
