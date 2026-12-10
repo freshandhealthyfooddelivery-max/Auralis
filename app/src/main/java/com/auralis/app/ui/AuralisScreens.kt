@@ -1,6 +1,7 @@
 package com.auralis.app.ui
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
@@ -20,16 +21,76 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DirectionsCar
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Phone
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Sms
+import androidx.compose.material.icons.rounded.TwoWheeler
+import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material.icons.rounded.Work
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,8 +105,18 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
-import com.auralis.app.data.*
-import com.auralis.app.engine.*
+import com.auralis.app.data.AuralisPrefs
+import com.auralis.app.data.LuxuryTheme
+import com.auralis.app.data.MediaBehavior
+import com.auralis.app.data.ReadMode
+import com.auralis.app.data.SmartProfile
+import com.auralis.app.data.VoiceSchedule
+import com.auralis.app.engine.AdvancedTextProcessor
+import com.auralis.app.engine.AudioOutputChannel
+import com.auralis.app.engine.ChimeStyle
+import com.auralis.app.engine.EqPreset
+import com.auralis.app.engine.MasterAudioPipeline
+import com.auralis.app.engine.StudioChimeEngine
 import com.auralis.app.receiver.AuralisDeviceAdminReceiver
 import com.auralis.app.security.AntiTheftManager
 import com.auralis.app.service.AuralisListenerService
@@ -53,6 +124,7 @@ import com.auralis.app.service.HealthWatchdogWorker
 import com.auralis.app.service.ImmortalKeepAliveService
 import com.auralis.app.widget.AuralisWidgetProvider
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -69,10 +141,15 @@ fun HomeDashboardScreen(
     var immortalOn by remember { mutableStateOf(prefs.immortalAnchorEnabled) }
     var activeProfile by remember { mutableStateOf(prefs.activeProfile) }
     var pauseStatus by remember { mutableStateOf(prefs.pausedUntilMs > System.currentTimeMillis()) }
+    var activeSchedule by remember { mutableStateOf(prefs.getActiveScheduleNow()) }
 
     val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+    val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
     var isNotifGranted by remember { mutableStateOf(isNotificationAccessGranted(context)) }
     var isBatteryExempt by remember { mutableStateOf(pm.isIgnoringBatteryOptimizations(context.packageName)) }
+    var isExactAlarmOk by remember {
+        mutableStateOf(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) am.canScheduleExactAlarms() else true)
+    }
     var isPhoneGranted by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED)
     }
@@ -85,9 +162,11 @@ fun HomeDashboardScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 isNotifGranted = isNotificationAccessGranted(context)
                 isBatteryExempt = pm.isIgnoringBatteryOptimizations(context.packageName)
+                isExactAlarmOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) am.canScheduleExactAlarms() else true
                 isPhoneGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
                 diagMsg = prefs.lastDiagnosticMsg
                 spokenCount = prefs.getTotalSpokenCount()
+                activeSchedule = prefs.getActiveScheduleNow()
             }
         }
         lifecycleOwner?.lifecycle?.addObserver(observer)
@@ -111,7 +190,7 @@ fun HomeDashboardScreen(
                     Spacer(Modifier.width(10.dp))
                     Column {
                         Text("Auralis", color = palette.textPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
-                        Text(tr(isBn, "ফাইনাল এপেক্স v4.0 • নির্মাতা: NAHIM", "Final Apex v4.0 • by NAHIM"), color = palette.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        Text(tr(isBn, "এপেক্স ফাইনাল v4.1 • নির্মাতা: NAHIM", "Apex Final v4.1 • by NAHIM"), color = palette.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
                 FilledTonalButton(
@@ -131,6 +210,7 @@ fun HomeDashboardScreen(
                 AuralisPowerOrb(
                     isActive = masterOn && isNotifGranted,
                     palette = palette,
+                    isVoiceScheduledOff = masterOn && isNotifGranted && activeSchedule != null,
                     onClick = {
                         masterOn = !masterOn
                         prefs.masterSwitch = masterOn
@@ -138,6 +218,7 @@ fun HomeDashboardScreen(
                         pauseStatus = false
                         if (masterOn) {
                             ImmortalKeepAliveService.start(context)
+                            ImmortalKeepAliveService.ensureListenerBound(context)
                             HealthWatchdogWorker.schedule(context)
                         } else {
                             MasterAudioPipeline.stopAll(tts)
@@ -167,19 +248,42 @@ fun HomeDashboardScreen(
                                 color = Color(0xFFFEE2E2), fontWeight = FontWeight.Bold, fontSize = 12.sp
                             )
                         }
+                    } else if (masterOn && activeSchedule != null) {
+                        val sched = activeSchedule!!
+                        val endStr = AuralisPrefs.formatTime12h(sched.endHour, sched.endMinute)
+                        Text(
+                            tr(
+                                isBn,
+                                "অ্যাপ ২৪/৭ রানিং • শিডিউল অনুযায়ী ভয়েস বন্ধ (${sched.label})",
+                                "Running 24/7 • Voice Scheduled Off (${sched.label})"
+                            ),
+                            color = Color(0xFFFBBF24),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            tr(isBn, "$endStr পর্যন্ত ভয়েস নীরব থাকবে, লগ ও প্রোটেকশন চালু আছে", "Voice muted until $endStr • Logs & Shield active"),
+                            color = palette.textSecondary,
+                            fontSize = 11.sp
+                        )
                     } else {
                         Text(
-                            if (masterOn) tr(isBn, "অমর ২৪/৭ ও ব্রডকাস্ট অডিও সচল", "24/7 Immortal & Broadcast Audio Active")
+                            if (masterOn) tr(isBn, "অমর ২৪/৭ ভয়েস ইঞ্জিন সচল", "24/7 Immortal Voice Engine Active")
                             else tr(isBn, "ইঞ্জিন বন্ধ (চালু করতে অরবে চাপুন)", "Engine Standby (Tap Orb to Start)"),
                             color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(diagMsg, color = palette.emerald, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     }
-                    Spacer(Modifier.height(3.dp))
+                    Spacer(Modifier.height(4.dp))
+                    val boostText = if (prefs.preAmpBoostDb > 0) " +${prefs.preAmpBoostDb}dB" else ""
                     Text(
-                        tr(isBn, "ভলিউম: ${prefs.independentVolumePct}% • পঠিত: $spokenCount • NAHIM",
-                            "Vol: ${prefs.independentVolumePct}% • Spoken: $spokenCount • NAHIM"),
+                        tr(
+                            isBn,
+                            "ভলিউম: ${prefs.independentVolumePct}%$boostText • পঠিত: $spokenCount • NAHIM",
+                            "Vol: ${prefs.independentVolumePct}%$boostText • Spoken: $spokenCount • NAHIM"
+                        ),
                         color = palette.textSecondary, fontSize = 11.sp
                     )
                 }
@@ -226,7 +330,7 @@ fun HomeDashboardScreen(
         item {
             LuxuryGlassCard(palette = palette) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr(isBn, "কুইক পজ ও 300% অডিও টেস্ট", "Quick Pause & 300% Audio Test"), color = palette.primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(tr(isBn, "কুইক পজ ও ফোন-ভলিউম টেস্ট", "Quick Pause & Audio Test"), color = palette.primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     Text("NAHIM", color = palette.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.height(10.dp))
@@ -245,14 +349,14 @@ fun HomeDashboardScreen(
                         onClick = {
                             prefs.pausedUntilMs = 0L
                             pauseStatus = false
-                            StudioChimeEngine.playChime(prefs.chimeStyle, prefs.useAlarmChannelInSilent)
+                            StudioChimeEngine.playChime(prefs.chimeStyle, prefs)
                             tts?.setSpeechRate(prefs.speechRate)
                             tts?.setPitch(prefs.speechPitch)
                             Toast.makeText(context, tr(isBn, "সাউন্ড টেস্ট চালু হচ্ছে...", "Playing Sound Test..."), Toast.LENGTH_SHORT).show()
                             MasterAudioPipeline.speak(
                                 context = context,
                                 tts = tts,
-                                text = "Auralis Final Edition by NAHIM. Broadcast studio voice is loud and crystal clear.",
+                                text = "Auralis Final Edition by NAHIM. Voice follows your exact phone volume.",
                                 prefs = prefs
                             )
                         },
@@ -267,7 +371,7 @@ fun HomeDashboardScreen(
         }
 
         item {
-            NahimSignatureHeader(tr(isBn, "রিসেন্ট ও রিস্টার্ট প্রোটেকশন", "Anti-Kill Stability Setup"), palette, isBn)
+            NahimSignatureHeader(tr(isBn, "রিসেন্ট ও রিস্টার্ট প্রোটেকশন", "24/7 Anti-Kill Stability Setup"), palette, isBn)
             LuxuryGlassCard(palette = palette) {
                 LuxuryToggleRow(
                     tr(isBn, "Immortal Anchor মোড (রিসেন্ট ক্লিয়ারেও চলবে)", "Immortal Anchor (Survives Recents Clear)"),
@@ -299,12 +403,26 @@ fun HomeDashboardScreen(
                 ) { openOemAutostartSettings(context) }
                 HorizontalDivider(color = palette.glassBorder, modifier = Modifier.padding(vertical = 6.dp))
                 HealthItemRow(
-                    tr(isBn, "৪. উপরের স্ট্যাটাস আইকন লুকান (সাইলেন্ট)", "4. Hide Guard Icon (Zero Clutter)"),
+                    tr(isBn, "৪. এক্স্যাক্ট অ্যালার্ম (24/7 হার্টবিট)", "4. Exact Alarm (24/7 Self-Heal)"),
+                    isExactAlarmOk, palette,
+                    if (isExactAlarmOk) tr(isBn, "সচল", "Active") else tr(isBn, "অন করুন", "Allow")
+                ) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}"))
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = palette.glassBorder, modifier = Modifier.padding(vertical = 6.dp))
+                HealthItemRow(
+                    tr(isBn, "৫. উপরের স্ট্যাটাস আইকন লুকান (সাইলেন্ট)", "5. Hide Guard Icon (Zero Clutter)"),
                     true, palette, tr(isBn, "হাইড", "Hide")
                 ) { openImmortalChannelSettings(context) }
                 HorizontalDivider(color = palette.glassBorder, modifier = Modifier.padding(vertical = 6.dp))
                 HealthItemRow(
-                    tr(isBn, "৫. কলার নাম ও কল পারমিশন", "5. Caller ID & Phone State"),
+                    tr(isBn, "৬. কলার নাম ও কল পারমিশন", "6. Caller ID & Phone State"),
                     isPhoneGranted,
                     palette, tr(isBn, if (isPhoneGranted) "সচল" else "দিন", if (isPhoneGranted) "Active" else "Grant")
                 ) {
@@ -314,7 +432,7 @@ fun HomeDashboardScreen(
                 }
                 HorizontalDivider(color = palette.glassBorder, modifier = Modifier.padding(vertical = 6.dp))
                 HealthItemRow(
-                    tr(isBn, "৬. ফোনের মেইন ভয়েস (System TTS)", "6. Phone Main Voice (System TTS)"),
+                    tr(isBn, "৭. ফোনের মেইন ভয়েস (System TTS)", "7. Phone Main Voice (System TTS)"),
                     true, palette, tr(isBn, "খুলুন", "Open")
                 ) {
                     runCatching { context.startActivity(Intent("com.android.settings.TTS_SETTINGS")) }
@@ -463,8 +581,11 @@ fun SecurityVaultScreen(prefs: AuralisPrefs, palette: AuralisPalette, isBn: Bool
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    tr(isBn, "নোট: ফোনের Location চালু থাকলে তাৎক্ষণিক সঠিক GPS লিংক যাবে (রুট ছাড়া অ্যান্ড্রয়েড বন্ধ থাকা GPS জোর করে অন করতে পারে না)।",
-                        "Note: Sends live GPS Maps link when Location is ON (non-rooted Android cannot force GPS ON remotely)."),
+                    tr(
+                        isBn,
+                        "নোট: ফোনের Location চালু থাকলে তাৎক্ষণিক সঠিক GPS লিংক যাবে (রুট ছাড়া অ্যান্ড্রয়েড বন্ধ থাকা GPS জোর করে অন করতে পারে না)।",
+                        "Note: Sends live GPS Maps link when Location is ON (non-rooted Android cannot force GPS ON remotely)."
+                    ),
                     color = palette.textSecondary, fontSize = 11.sp
                 )
             }
@@ -509,21 +630,43 @@ fun TemplateAndVoiceStudioScreen(prefs: AuralisPrefs, palette: AuralisPalette, i
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            NahimSignatureHeader(tr(isBn, "300% ব্রডকাস্ট ভলিউম ও ক্লিয়ার সাউন্ড", "300% Broadcast Volume & Clarity"), palette, isBn)
+            NahimSignatureHeader(tr(isBn, "ফোন ভলিউম সিঙ্ক ও 300% ম্যানুয়াল প্রি-অ্যাম্প", "Phone Volume & 300% Manual Pre-Amp"), palette, isBn)
             LuxuryGlassCard(palette = palette) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        tr(isBn, "ভলিউম লেভেল: $indVolume%", "Voice Gain: $indVolume%"),
+                        color = palette.primary, fontSize = 13.sp, fontWeight = FontWeight.Bold
+                    )
+                    TextButton(onClick = {
+                        indVolume = 100; prefs.independentVolumePct = 100
+                        preAmpDb = 0; prefs.preAmpBoostDb = 0
+                        clarityPct = 0; prefs.vocalClarityPct = 0
+                        eqPreset = EqPreset.FLAT_PURE; prefs.eqPreset = EqPreset.FLAT_PURE
+                        overrideHwVol = false; prefs.overrideHardwareVolume = false
+                        Toast.makeText(context, tr(isBn, "ফোনের স্বাভাবিক ভলিউমে রিসেট হয়েছে", "Reset to exact phone volume"), Toast.LENGTH_SHORT).show()
+                    }) {
+                        Icon(Icons.Rounded.RestartAlt, null, tint = palette.primary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(tr(isBn, "ফোন ডিফল্ট (100%)", "Phone Default"), color = palette.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
                 Text(
-                    tr(isBn, "অ্যাপের নিজস্ব ভলিউম (Independent Volume): $indVolume%", "App Independent Volume: $indVolume%"),
-                    color = palette.primary, fontSize = 13.sp, fontWeight = FontWeight.Bold
+                    tr(
+                        isBn,
+                        "১০০% + ০ dB তে ঠিক আপনার ফোনের ভলিউমের মতো বাজবে। নিজে যতটুকু বাড়াবেন ঠিক ততটুকুই বাড়বে (অটো-লাউড হবে না)।",
+                        "At 100% + 0 dB it matches your exact phone volume. Only boosts by the exact amount you set."
+                    ),
+                    color = palette.textSecondary, fontSize = 11.sp
                 )
                 Slider(
                     value = indVolume.toFloat(),
                     onValueChange = { indVolume = it.toInt(); prefs.independentVolumePct = indVolume },
-                    valueRange = 20f..200f,
+                    valueRange = 10f..300f,
                     colors = SliderDefaults.colors(thumbColor = palette.primary, activeTrackColor = palette.primary)
                 )
 
                 Text(
-                    tr(isBn, "হার্ডওয়্যার প্রি-অ্যাম্প বুস্ট (Pre-Amp): +$preAmpDb dB", "DSP Pre-Amp Boost: +$preAmpDb dB"),
+                    tr(isBn, "ম্যানুয়াল প্রি-অ্যাম্প বুস্ট (Pre-Amp): +$preAmpDb dB", "Manual Pre-Amp Boost: +$preAmpDb dB"),
                     color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold
                 )
                 Slider(
@@ -534,7 +677,7 @@ fun TemplateAndVoiceStudioScreen(prefs: AuralisPrefs, palette: AuralisPalette, i
                 )
 
                 Text(
-                    tr(isBn, "ভোকাল ক্ল্যারিটি ফিল্টার (স্বর স্পষ্টতা): $clarityPct%", "Vocal Clarity Filter: $clarityPct%"),
+                    tr(isBn, "ভোকাল ক্ল্যারিটি ফিল্টার: $clarityPct%", "Vocal Clarity Filter: $clarityPct%"),
                     color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold
                 )
                 Slider(
@@ -545,7 +688,7 @@ fun TemplateAndVoiceStudioScreen(prefs: AuralisPrefs, palette: AuralisPalette, i
                 )
 
                 Spacer(Modifier.height(6.dp))
-                Text(tr(isBn, "ব্রডকাস্ট ইকুয়ালাইজার (EQ Preset)", "Broadcast EQ Preset"), color = palette.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(tr(isBn, "সাউন্ড প্রোফাইল (FLAT PURE = ফোন আসল ভয়েস)", "Sound EQ Preset"), color = palette.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     EqPreset.entries.forEach { preset ->
                         FilterChip(
@@ -557,7 +700,7 @@ fun TemplateAndVoiceStudioScreen(prefs: AuralisPrefs, palette: AuralisPalette, i
                 }
 
                 Spacer(Modifier.height(4.dp))
-                Text(tr(isBn, "সাউন্ড আউটপুট চ্যানেল (MEDIA-তে সর্বোচ্চ শক্তি)", "Audio Output Channel"), color = palette.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(tr(isBn, "ফোনের কোন ভলিউম স্লাইডার ব্যবহার করবে", "Phone Volume Stream"), color = palette.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AudioOutputChannel.entries.forEach { ch ->
                         FilterChip(
@@ -569,8 +712,8 @@ fun TemplateAndVoiceStudioScreen(prefs: AuralisPrefs, palette: AuralisPalette, i
                 }
 
                 LuxuryToggleRow(
-                    tr(isBn, "ফোনের ভলিউম কম থাকলেও স্বয়ংক্রিয়ভাবে জোরালো বলা", "Auto-Boost Hardware Stream While Speaking"),
-                    tr(isBn, "কথা শেষে ফোনের আগের ভলিউম ঠিক জায়গায় ফিরিয়ে দেবে", "Restores your phone volume right after speaking"),
+                    tr(isBn, "ফোনের ভলিউম কম থাকলে কথা বলার সময় সাময়িক বাড়ানো (ঐচ্ছিক)", "Temporarily Raise Hardware Stream (Optional)"),
+                    tr(isBn, "বন্ধ রাখলে শুধু আপনার ফোনের আসল ভলিউমেই কথা বলবে", "Keep OFF to strictly follow your phone's volume buttons"),
                     overrideHwVol, palette
                 ) { overrideHwVol = it; prefs.overrideHardwareVolume = it }
 
@@ -609,7 +752,7 @@ fun TemplateAndVoiceStudioScreen(prefs: AuralisPrefs, palette: AuralisPalette, i
                 Spacer(Modifier.height(12.dp))
                 HorizontalDivider(color = palette.glassBorder)
                 Spacer(Modifier.height(10.dp))
-                Text(tr(isBn, "স্যান্ডবক্স প্রিভিউ (নিজের লেখা ও লাউড সাউন্ড টেস্ট)", "Live Broadcast Sandbox Preview"), color = palette.secondary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Text(tr(isBn, "স্যান্ডবক্স প্রিভিউ (নিজের লেখা ও ভলিউম টেস্ট)", "Live Voice Sandbox Preview"), color = palette.secondary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = sampleSender, onValueChange = { sampleSender = it }, label = { Text(tr(isBn, "প্রেরক", "Sender")) }, placeholder = { Text("Auralis") }, modifier = Modifier.weight(1f), singleLine = true, shape = RoundedCornerShape(14.dp))
@@ -619,10 +762,10 @@ fun TemplateAndVoiceStudioScreen(prefs: AuralisPrefs, palette: AuralisPalette, i
                 Button(
                     onClick = {
                         val sTitle = sampleSender.ifBlank { "Auralis" }
-                        val sBody = sampleBody.ifBlank { "This is a crystal clear broadcast volume preview." }
+                        val sBody = sampleBody.ifBlank { "This is a crystal clear voice preview at your selected volume." }
                         val res = AdvancedTextProcessor.process(prefs, "com.test", "Preview", sTitle, sBody, null, false)
                         if (res != null) {
-                            StudioChimeEngine.playChime(prefs.chimeStyle, prefs.useAlarmChannelInSilent)
+                            StudioChimeEngine.playChime(prefs.chimeStyle, prefs)
                             tts?.setSpeechRate(prefs.speechRate)
                             tts?.setPitch(prefs.speechPitch)
                             Toast.makeText(context, tr(isBn, "প্রিভিউ চালু হচ্ছে...", "Playing Preview..."), Toast.LENGTH_SHORT).show()
@@ -634,7 +777,7 @@ fun TemplateAndVoiceStudioScreen(prefs: AuralisPrefs, palette: AuralisPalette, i
                 ) {
                     Icon(Icons.Rounded.PlayArrow, null)
                     Spacer(Modifier.width(6.dp))
-                    Text(tr(isBn, "লাউড প্রিভিউ শুনুন (NAHIM Engine)", "Play Loud Preview (NAHIM Engine)"), fontWeight = FontWeight.Bold)
+                    Text(tr(isBn, "প্রিভিউ শুনুন (NAHIM Engine)", "Play Preview (NAHIM Engine)"), fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -669,7 +812,7 @@ fun TemplateAndVoiceStudioScreen(prefs: AuralisPrefs, palette: AuralisPalette, i
                             selected = chimeStyle == style,
                             onClick = {
                                 chimeStyle = style; prefs.chimeStyle = style
-                                StudioChimeEngine.playChime(style, prefs.useAlarmChannelInSilent)
+                                StudioChimeEngine.playChime(style, prefs)
                             },
                             label = { Text(style.name.replace("_", " "), fontSize = 11.sp) }
                         )
@@ -813,6 +956,12 @@ fun AllSettingsAndLogsScreen(
 ) {
     val context = LocalContext.current
 
+    var schedulesEnabled by remember { mutableStateOf(prefs.voiceSchedulesEnabled) }
+    var missedAfterSchedule by remember { mutableStateOf(prefs.announceMissedAfterSchedule) }
+    var schedules by remember { mutableStateOf(prefs.getVoiceSchedules()) }
+    var editingSchedule by remember { mutableStateOf<VoiceSchedule?>(null) }
+    var isNewScheduleDialog by remember { mutableStateOf(false) }
+
     var bioLock by remember { mutableStateOf(prefs.biometricLockEnabled) }
     var finParser by remember { mutableStateOf(prefs.smartFinancialParser) }
     var grpSep by remember { mutableStateOf(prefs.groupChatSeparate) }
@@ -859,8 +1008,17 @@ fun AllSettingsAndLogsScreen(
         uri?.let {
             val txt = context.contentResolver.openInputStream(it)?.bufferedReader()?.readText() ?: ""
             val ok = prefs.importConfigJson(txt)
+            schedules = prefs.getVoiceSchedules()
+            schedulesEnabled = prefs.voiceSchedulesEnabled
             Toast.makeText(context, if (ok) tr(isBn, "রিস্টোর সম্পন্ন!", "Restored!") else "Error", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    fun persistSchedules(next: List<VoiceSchedule>) {
+        schedules = next
+        prefs.saveVoiceSchedules(next)
+        ImmortalKeepAliveService.refreshNotification(context)
+        AuralisWidgetProvider.refreshAll(context)
     }
 
     LazyColumn(
@@ -869,11 +1027,163 @@ fun AllSettingsAndLogsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            NahimSignatureHeader(tr(isBn, "এলিট সেটিংস (ফাইনাল v4.0)", "Elite Control Center"), palette, isBn)
+            NahimSignatureHeader(tr(isBn, "এলিট সেটিংস ও ২৪/৭ শিডিউল (v4.1)", "Elite Center & 24/7 Voice Schedule"), palette, isBn)
+
+            ExpandableSettingGroup(
+                title = tr(isBn, "২৪/৭ রানিং + কাস্টম ভয়েস শিডিউল", "24/7 Running + Voice Schedule"),
+                subtitle = tr(isBn, "অ্যাপ চালু থাকবে, শুধু শিডিউলে ভয়েস বন্ধ থাকবে", "App stays alive 24/7, only voice mutes on schedule"),
+                icon = Icons.Rounded.Schedule,
+                palette = palette,
+                isBn = isBn,
+                initiallyExpanded = true
+            ) {
+                LuxuryToggleRow(
+                    tr(isBn, "ভয়েস শিডিউল ইঞ্জিন চালু", "Enable Voice Schedules"),
+                    tr(isBn, "নির্ধারিত সময়ে শুধু ভয়েস বন্ধ থাকবে, অ্যাপ চলবে", "App runs 24/7 & logs alerts while voice rests"),
+                    schedulesEnabled, palette
+                ) {
+                    schedulesEnabled = it
+                    prefs.voiceSchedulesEnabled = it
+                    ImmortalKeepAliveService.refreshNotification(context)
+                    AuralisWidgetProvider.refreshAll(context)
+                }
+                LuxuryToggleRow(
+                    tr(isBn, "শিডিউল শেষে মিসড সামারি বলো", "Announce Missed Summary After Schedule"),
+                    tr(isBn, "সময় শেষ হলে কয়টি নোটিফিকেশন এসেছিল বলবে", "Speaks missed count when silent schedule ends"),
+                    missedAfterSchedule, palette
+                ) {
+                    missedAfterSchedule = it
+                    prefs.announceMissedAfterSchedule = it
+                }
+
+                Spacer(Modifier.height(6.dp))
+                Text(tr(isBn, "দ্রুত যোগ করুন (Quick Presets):", "Quick Add Presets:"), color = palette.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(
+                        onClick = {
+                            isNewScheduleDialog = true
+                            editingSchedule = VoiceSchedule(
+                                label = tr(isBn, "কাস্টম শিডিউল", "Custom Mute"),
+                                startHour = 13, startMinute = 0,
+                                endHour = 14, endMinute = 0
+                            )
+                        },
+                        shape = RoundedCornerShape(50),
+                        colors = ButtonDefaults.filledTonalButtonColors(containerColor = palette.primary.copy(alpha = 0.2f), contentColor = palette.primary)
+                    ) {
+                        Icon(Icons.Rounded.Add, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(tr(isBn, "নতুন শিডিউল", "New Schedule"), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            persistSchedules(
+                                schedules + VoiceSchedule(
+                                    label = tr(isBn, "অফিস / ক্লাস", "Office / Class"),
+                                    startHour = 9, startMinute = 0,
+                                    endHour = 17, endMinute = 0,
+                                    days = setOf(Calendar.SUNDAY, Calendar.MONDAY, Calendar.TUESDAY, Calendar.WEDNESDAY, Calendar.THURSDAY)
+                                )
+                            )
+                        },
+                        shape = RoundedCornerShape(50)
+                    ) { Text(tr(isBn, "+ অফিস (9–5)", "+ Office 9-5"), fontSize = 11.sp, color = palette.textPrimary) }
+
+                    OutlinedButton(
+                        onClick = {
+                            persistSchedules(
+                                schedules + VoiceSchedule(
+                                    label = tr(isBn, "রাতের ঘুম", "Night Sleep"),
+                                    startHour = 23, startMinute = 0,
+                                    endHour = 6, endMinute = 30
+                                )
+                            )
+                        },
+                        shape = RoundedCornerShape(50)
+                    ) { Text(tr(isBn, "+ ঘুম (11PM–6:30AM)", "+ Sleep 11PM-6:30AM"), fontSize = 11.sp, color = palette.textPrimary) }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                if (schedules.isEmpty()) {
+                    Text(
+                        tr(isBn, "এখনো কোনো শিডিউল যোগ করা হয়নি। উপরে 'নতুন শিডিউল' চাপুন।", "No schedules added yet. Tap 'New Schedule' above."),
+                        color = palette.textSecondary, fontSize = 12.sp
+                    )
+                } else {
+                    schedules.forEach { sched ->
+                        val activeNow = schedulesEnabled && sched.enabled && prefs.isTimeInSchedule(sched)
+                        val timeRange = "${AuralisPrefs.formatTime12h(sched.startHour, sched.startMinute)} → ${AuralisPrefs.formatTime12h(sched.endHour, sched.endMinute)}"
+                        val daySummary = formatDaysSummary(sched.days, isBn)
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (activeNow) Color(0x26F59E0B) else palette.bgDeep.copy(alpha = 0.55f))
+                                .border(
+                                    1.dp,
+                                    if (activeNow) Color(0xFFF59E0B) else palette.glassBorder,
+                                    RoundedCornerShape(16.dp)
+                                )
+                                .clickable {
+                                    isNewScheduleDialog = false
+                                    editingSchedule = sched
+                                }
+                                .padding(12.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(sched.label, color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                        if (activeNow) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                tr(isBn, "চলছে", "ACTIVE"),
+                                                color = Color(0xFFFBBF24),
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.ExtraBold
+                                            )
+                                        }
+                                        if (sched.allowVipBreakthrough) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("VIP", color = palette.emerald, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    Text(timeRange, color = palette.primary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(daySummary, color = palette.textSecondary, fontSize = 11.sp)
+                                }
+                                IconButton(onClick = {
+                                    isNewScheduleDialog = false
+                                    editingSchedule = sched
+                                }) {
+                                    Icon(Icons.Rounded.Edit, null, tint = palette.primary, modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(onClick = {
+                                    persistSchedules(schedules.filterNot { it.id == sched.id })
+                                }) {
+                                    Icon(Icons.Rounded.Delete, null, tint = Color(0xFFEF4444), modifier = Modifier.size(18.dp))
+                                }
+                                Switch(
+                                    checked = sched.enabled,
+                                    onCheckedChange = { on ->
+                                        persistSchedules(schedules.map { if (it.id == sched.id) it.copy(enabled = on) else it })
+                                    },
+                                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = palette.primary)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
             ExpandableSettingGroup(
                 title = tr(isBn, "৬টি লাক্সারি থিম ও বায়োমেট্রিক লক", "6 Luxury Themes & Biometric Lock"),
                 subtitle = tr(isBn, "লাইভ অরোরা থিম ও ফিঙ্গারপ্রিন্ট সুরক্ষা", "Aurora Themes & Fingerprint Lock"),
-                icon = Icons.Rounded.Palette, palette = palette, isBn = isBn, initiallyExpanded = true
+                icon = Icons.Rounded.Palette, palette = palette, isBn = isBn
             ) {
                 Text(tr(isBn, "থিম সিলেক্ট করুন", "Select Theme"), color = palette.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(6.dp))
@@ -911,7 +1221,7 @@ fun AllSettingsAndLogsScreen(
         item {
             ExpandableSettingGroup(
                 title = tr(isBn, "প্রাইভেসি, সেন্সর ও কুলডাউন", "Privacy, Sensors & Cooldown"),
-                subtitle = tr(isBn, "Shake-to-Stop, ফেস-ডাউন, হেডফোন ও Quiet Hours", "Shake, Face-Down, Headset, Quiet Hours"),
+                subtitle = tr(isBn, "Shake-to-Stop, ফেস-ডাউন, হেডফোন ও DND", "Shake, Face-Down, Headset, DND"),
                 icon = Icons.Rounded.Shield, palette = palette, isBn = isBn
             ) {
                 LuxuryToggleRow(tr(isBn, "লক স্ক্রিন প্রাইভেসি শিল্ড", "Lock-Screen Privacy Shield"), tr(isBn, "ফোন লক থাকলে শুধু নাম বলবে", "Hides body when locked"), lockPrivacy, palette) { lockPrivacy = it; prefs.privacyOnLockScreen = it }
@@ -986,7 +1296,7 @@ fun AllSettingsAndLogsScreen(
                     }
                 }
                 logs.filter { logSearch.isBlank() || it.spoken.contains(logSearch, true) || it.app.contains(logSearch, true) }
-                    .take(12).forEach { entry ->
+                    .take(15).forEach { entry ->
                         val t = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date(entry.time))
                         Column(modifier = Modifier.padding(vertical = 4.dp)) {
                             Text("${entry.app} • $t", color = palette.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -995,10 +1305,205 @@ fun AllSettingsAndLogsScreen(
                         HorizontalDivider(color = palette.glassBorder)
                     }
                 Spacer(Modifier.height(10.dp))
-                Text("Auralis v4.0.0 FINAL • Broadcast Audio & M3 Expressive • Crafted by NAHIM", color = palette.textSecondary, fontSize = 11.sp)
+                Text("Auralis v4.1.0 APEX • Phone Volume Sync & 24/7 Voice Scheduler • Crafted by NAHIM", color = palette.textSecondary, fontSize = 11.sp)
             }
         }
     }
+
+    editingSchedule?.let { target ->
+        VoiceScheduleEditorDialog(
+            initial = target,
+            palette = palette,
+            isBn = isBn,
+            onDismiss = { editingSchedule = null },
+            onSave = { saved ->
+                val next = if (isNewScheduleDialog) {
+                    schedules + saved
+                } else {
+                    schedules.map { if (it.id == saved.id) saved else it }
+                }
+                persistSchedules(next)
+                editingSchedule = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun VoiceScheduleEditorDialog(
+    initial: VoiceSchedule,
+    palette: AuralisPalette,
+    isBn: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (VoiceSchedule) -> Unit
+) {
+    var label by remember { mutableStateOf(initial.label) }
+    var startHr by remember { mutableIntStateOf(initial.startHour) }
+    var startMin by remember { mutableIntStateOf(initial.startMinute) }
+    var endHr by remember { mutableIntStateOf(initial.endHour) }
+    var endMin by remember { mutableIntStateOf(initial.endMinute) }
+    var selectedDays by remember { mutableStateOf(initial.days) }
+    var allowVip by remember { mutableStateOf(initial.allowVipBreakthrough) }
+
+    val weekDays = listOf(
+        Calendar.SATURDAY to tr(isBn, "শনি", "Sat"),
+        Calendar.SUNDAY to tr(isBn, "রবি", "Sun"),
+        Calendar.MONDAY to tr(isBn, "সোম", "Mon"),
+        Calendar.TUESDAY to tr(isBn, "মঙ্গল", "Tue"),
+        Calendar.WEDNESDAY to tr(isBn, "বুধ", "Wed"),
+        Calendar.THURSDAY to tr(isBn, "বৃহ", "Thu"),
+        Calendar.FRIDAY to tr(isBn, "শুক্র", "Fri")
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.bgDeep,
+        title = {
+            Text(tr(isBn, "ভয়েস শিডিউল সেটআপ", "Voice Schedule Setup"), color = palette.textPrimary, fontWeight = FontWeight.Bold)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it },
+                    label = { Text(tr(isBn, "শিডিউলের নাম (যেমন: অফিস, নামাজ)", "Schedule Label")) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                TimeStepperRow(
+                    title = tr(isBn, "ভয়েস বন্ধ শুরু:", "Mute Starts:"),
+                    hour = startHr,
+                    minute = startMin,
+                    palette = palette,
+                    onChange = { h, m -> startHr = h; startMin = m }
+                )
+
+                TimeStepperRow(
+                    title = tr(isBn, "আবার চালু হবে:", "Voice Resumes:"),
+                    hour = endHr,
+                    minute = endMin,
+                    palette = palette,
+                    onChange = { h, m -> endHr = h; endMin = m }
+                )
+
+                Text(tr(isBn, "দিন নির্বাচন (খালি রাখলে প্রতিদিন):", "Repeat Days (Empty = Every Day):"), color = palette.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = selectedDays.isEmpty(),
+                        onClick = { selectedDays = emptySet() },
+                        label = { Text(tr(isBn, "প্রতিদিন", "Every Day"), fontSize = 11.sp) }
+                    )
+                    weekDays.forEach { (dayConst, dayName) ->
+                        val picked = selectedDays.contains(dayConst)
+                        FilterChip(
+                            selected = picked,
+                            onClick = {
+                                selectedDays = if (picked) selectedDays - dayConst else selectedDays + dayConst
+                            },
+                            label = { Text(dayName, fontSize = 11.sp) }
+                        )
+                    }
+                }
+
+                LuxuryToggleRow(
+                    tr(isBn, "জরুরি VIP শব্দ শুনতে দাও", "Allow VIP Breakthrough"),
+                    tr(isBn, "শিডিউল চলাকালেও VIP শব্দ এলে বলবে", "VIP keywords still speak during schedule"),
+                    allowVip, palette
+                ) { allowVip = it }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        initial.copy(
+                            label = label.trim().ifBlank { "Scheduled Mute" },
+                            startHour = startHr,
+                            startMinute = startMin,
+                            endHour = endHr,
+                            endMinute = endMin,
+                            days = selectedDays,
+                            allowVipBreakthrough = allowVip
+                        )
+                    )
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = palette.bgDeep)
+            ) {
+                Text(tr(isBn, "সেভ করুন", "Save"), fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(tr(isBn, "বাতিল", "Cancel"), color = palette.textSecondary)
+            }
+        }
+    )
+}
+
+@Composable
+private fun TimeStepperRow(
+    title: String,
+    hour: Int,
+    minute: Int,
+    palette: AuralisPalette,
+    onChange: (Int, Int) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.glassSurface)
+            .border(1.dp, palette.glassBorder, RoundedCornerShape(14.dp))
+            .padding(10.dp)
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(title, color = palette.textSecondary, fontSize = 12.sp)
+            Text(AuralisPrefs.formatTime12h(hour, minute), color = palette.primary, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = { onChange((hour + 23) % 24, minute) },
+                modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)
+            ) { Text("-1h", fontSize = 11.sp, color = palette.textPrimary) }
+            OutlinedButton(
+                onClick = { onChange((hour + 1) % 24, minute) },
+                modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)
+            ) { Text("+1h", fontSize = 11.sp, color = palette.textPrimary) }
+            OutlinedButton(
+                onClick = {
+                    val prevM = (minute - 15 + 60) % 60
+                    onChange(hour, prevM)
+                },
+                modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)
+            ) { Text("-15m", fontSize = 11.sp, color = palette.textPrimary) }
+            OutlinedButton(
+                onClick = {
+                    val nextM = (minute + 15) % 60
+                    onChange(hour, nextM)
+                },
+                modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)
+            ) { Text("+15m", fontSize = 11.sp, color = palette.textPrimary) }
+        }
+    }
+}
+
+private fun formatDaysSummary(days: Set<Int>, isBn: Boolean): String {
+    if (days.isEmpty() || days.size == 7) return tr(isBn, "প্রতিদিন", "Every day")
+    val names = mapOf(
+        Calendar.SATURDAY to tr(isBn, "শনি", "Sat"),
+        Calendar.SUNDAY to tr(isBn, "রবি", "Sun"),
+        Calendar.MONDAY to tr(isBn, "সোম", "Mon"),
+        Calendar.TUESDAY to tr(isBn, "মঙ্গল", "Tue"),
+        Calendar.WEDNESDAY to tr(isBn, "বুধ", "Wed"),
+        Calendar.THURSDAY to tr(isBn, "বৃহ", "Thu"),
+        Calendar.FRIDAY to tr(isBn, "শুক্র", "Fri")
+    )
+    return listOf(
+        Calendar.SATURDAY, Calendar.SUNDAY, Calendar.MONDAY,
+        Calendar.TUESDAY, Calendar.WEDNESDAY, Calendar.THURSDAY, Calendar.FRIDAY
+    ).filter { days.contains(it) }.mapNotNull { names[it] }.joinToString(", ")
 }
 
 fun isNotificationAccessGranted(context: Context): Boolean {
@@ -1028,7 +1533,7 @@ private fun openImmortalChannelSettings(context: Context) {
     runCatching {
         val i = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
             putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-            putExtra(Settings.EXTRA_CHANNEL_ID, "auralis_immortal_guard")
+            putExtra(Settings.EXTRA_CHANNEL_ID, ImmortalKeepAliveService.CHANNEL_ID)
         }
         context.startActivity(i)
     }.onFailure {
