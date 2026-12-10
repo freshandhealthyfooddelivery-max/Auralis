@@ -15,10 +15,14 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.location.LocationManager
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -28,6 +32,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.ContactsContract
+import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.speech.tts.TextToSpeech
@@ -56,6 +61,11 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         @Volatile
         var isListenerBound: Boolean = false
             private set
+
+        private const val ACTION_WIFI_AP_STATE_CHANGED = "android.net.wifi.WIFI_AP_STATE_CHANGED"
+        private const val EXTRA_WIFI_AP_STATE = "wifi_state"
+        private const val WIFI_AP_STATE_DISABLED = 11
+        private const val WIFI_AP_STATE_ENABLED = 13
     }
 
     private lateinit var prefs: AuralisPrefs
@@ -64,6 +74,7 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
     private lateinit var sensorManager: SensorManager
     private lateinit var connectivityManager: ConnectivityManager
     private lateinit var telephonyManager: TelephonyManager
+    private lateinit var locationManager: LocationManager
 
     @Volatile private var tts: TextToSpeech? = null
     @Volatile private var isTtsReady = false
@@ -71,12 +82,13 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
     private var ttsInitStartedAtMs = 0L
     private var defaultSystemLocale: Locale = Locale.getDefault()
 
-    private val pendingSpeech = mutableListOf<Triple<String, Boolean, Boolean>>() // text, isBn, retried
+    private val pendingSpeech = mutableListOf<Triple<String, Boolean, Boolean>>()
     private val pendingLock = Any()
 
     private var wakeLock: PowerManager.WakeLock? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var monitorsRegistered = false
+    private var monitorsArmedAtMs = 0L
 
     private val lastAppSpokenTime = ConcurrentHashMap<String, Long>()
     private val lastAppHash = ConcurrentHashMap<String, Int>()
@@ -94,6 +106,17 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
     private var wasRinging = false
     private var lastCallerName: String? = null
     private var lastShakeTime = 0L
+
+    // Tracked Notification-Bar & Transport states
+    @Volatile private var wifiConnected = false
+    @Volatile private var mobileDataConnected = false
+    @Volatile private var vpnConnected = false
+    @Volatile private var btAudioConnected = false
+    @Volatile private var wiredHeadsetConnected = false
+    @Volatile private var airplaneModeOn = false
+    @Volatile private var locationEnabled = false
+    @Volatile private var batterySaverOn = false
+    @Volatile private var hotspotOn = false
 
     private val systemEventsReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -114,16 +137,131 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
                     checkHourlyTimeChime()
                 }
                 AudioManager.RINGER_MODE_CHANGED_ACTION -> handleRingerModeChange()
+                Intent.ACTION_AIRPLANE_MODE_CHANGED -> {
+                    val nowOn = Settings.Global.getInt(contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) != 0
+                    if (nowOn != airplaneModeOn) {
+                        airplaneModeOn = nowOn
+                        if (isPastStartupGuard() && prefs.announceNetworkChange && prefs.masterSwitch) {
+                            speakSystemAlert(if (nowOn) "Airplane mode on" else "Airplane mode off")
+                        }
+                    }
+                }
+                LocationManager.MODE_CHANGED_ACTION -> {
+                    val nowOn = locationManager.isLocationEnabled
+                    if (nowOn != locationEnabled) {
+                        locationEnabled = nowOn
+                        if (isPastStartupGuard() && prefs.announceNetworkChange && prefs.masterSwitch) {
+                            speakSystemAlert(if (nowOn) "Location turned on" else "Location turned off")
+                        }
+                    }
+                }
+                PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> {
+                    val nowOn = powerManager.isPowerSaveMode
+                    if (nowOn != batterySaverOn) {
+                        batterySaverOn = nowOn
+                        if (isPastStartupGuard() && prefs.announceNetworkChange && prefs.masterSwitch) {
+                            speakSystemAlert(if (nowOn) "Battery saver on" else "Battery saver off")
+                        }
+                    }
+                }
+                ACTION_WIFI_AP_STATE_CHANGED -> {
+                    val state = intent.getIntExtra(EXTRA_WIFI_AP_STATE, -1)
+                    val nowOn = when (state) {
+                        WIFI_AP_STATE_ENABLED -> true
+                        WIFI_AP_STATE_DISABLED -> false
+                        else -> hotspotOn
+                    }
+                    if (nowOn != hotspotOn) {
+                        hotspotOn = nowOn
+                        if (isPastStartupGuard() && prefs.announceNetworkChange && prefs.masterSwitch) {
+                            speakSystemAlert(if (nowOn) "Hotspot turned on" else "Hotspot turned off")
+                        }
+                    }
+                }
             }
         }
     }
 
-    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+    private val wifiCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            if (prefs.announceNetworkChange && prefs.masterSwitch) speakSystemAlert("Internet connected")
+            if (!wifiConnected) {
+                wifiConnected = true
+                if (isPastStartupGuard() && prefs.announceNetworkChange && prefs.masterSwitch) {
+                    speakSystemAlert("Wi-Fi connected")
+                }
+            }
         }
+
         override fun onLost(network: Network) {
-            if (prefs.announceNetworkChange && prefs.masterSwitch) speakSystemAlert("Internet disconnected")
+            mainHandler.postDelayed({
+                val stillHasWifi = hasActiveTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                if (!stillHasWifi && wifiConnected) {
+                    wifiConnected = false
+                    if (isPastStartupGuard() && prefs.announceNetworkChange && prefs.masterSwitch) {
+                        speakSystemAlert("Wi-Fi disconnected")
+                        // If Mobile Data was already kept active silently in background and now takes over
+                        if (hasActiveTransport(NetworkCapabilities.TRANSPORT_CELLULAR) && mobileDataConnected) {
+                            speakSystemAlert("Mobile data connected")
+                        }
+                    }
+                }
+            }, 250L)
+        }
+    }
+
+    private val mobileDataCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            if (!mobileDataConnected) {
+                mobileDataConnected = true
+                if (isPastStartupGuard() && prefs.announceNetworkChange && prefs.masterSwitch) {
+                    speakSystemAlert("Mobile data connected")
+                }
+            }
+        }
+
+        override fun onLost(network: Network) {
+            mainHandler.postDelayed({
+                val stillHasData = hasActiveTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                if (!stillHasData && mobileDataConnected) {
+                    mobileDataConnected = false
+                    if (isPastStartupGuard() && prefs.announceNetworkChange && prefs.masterSwitch) {
+                        speakSystemAlert("Mobile data disconnected")
+                    }
+                }
+            }, 250L)
+        }
+    }
+
+    private val vpnCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            if (!vpnConnected) {
+                vpnConnected = true
+                if (isPastStartupGuard() && prefs.announceNetworkChange && prefs.masterSwitch) {
+                    speakSystemAlert("VPN connected")
+                }
+            }
+        }
+
+        override fun onLost(network: Network) {
+            mainHandler.postDelayed({
+                val stillHasVpn = hasActiveTransport(NetworkCapabilities.TRANSPORT_VPN, requireInternet = false)
+                if (!stillHasVpn && vpnConnected) {
+                    vpnConnected = false
+                    if (isPastStartupGuard() && prefs.announceNetworkChange && prefs.masterSwitch) {
+                        speakSystemAlert("VPN disconnected")
+                    }
+                }
+            }, 250L)
+        }
+    }
+
+    private val audioDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            syncExternalAudioStates(announce = true)
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            syncExternalAudioStates(announce = true)
         }
     }
 
@@ -135,6 +273,7 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         telephonyManager = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+        locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
 
         initTtsEngine(force = true)
         ensureSystemMonitorsRegistered()
@@ -160,6 +299,17 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
     private fun ensureSystemMonitorsRegistered() {
         if (monitorsRegistered) return
         monitorsRegistered = true
+        monitorsArmedAtMs = SystemClock.elapsedRealtime()
+
+        // Snapshot initial states so startup never fires false announcements
+        wifiConnected = hasActiveTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        mobileDataConnected = hasActiveTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+        vpnConnected = hasActiveTransport(NetworkCapabilities.TRANSPORT_VPN, requireInternet = false)
+        airplaneModeOn = Settings.Global.getInt(contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) != 0
+        locationEnabled = runCatching { locationManager.isLocationEnabled }.getOrDefault(false)
+        batterySaverOn = powerManager.isPowerSaveMode
+        syncExternalAudioStates(announce = false)
+
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_BATTERY_CHANGED)
             addAction(Intent.ACTION_POWER_CONNECTED)
@@ -167,14 +317,87 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_TIME_TICK)
             addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
+            addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED)
+            addAction(LocationManager.MODE_CHANGED_ACTION)
+            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            addAction(ACTION_WIFI_AP_STATE_CHANGED)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(systemEventsReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
             registerReceiver(systemEventsReceiver, filter)
         }
-        runCatching { connectivityManager.registerDefaultNetworkCallback(networkCallback) }
+
+        runCatching {
+            val wifiReq = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            connectivityManager.registerNetworkCallback(wifiReq, wifiCallback)
+        }
+        runCatching {
+            val dataReq = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            connectivityManager.registerNetworkCallback(dataReq, mobileDataCallback)
+        }
+        runCatching {
+            val vpnReq = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            connectivityManager.registerNetworkCallback(vpnReq, vpnCallback)
+        }
+        runCatching {
+            audioManager.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
+        }
         registerCallMonitor()
+    }
+
+    private fun isPastStartupGuard(): Boolean =
+        (SystemClock.elapsedRealtime() - monitorsArmedAtMs) >= 2500L
+
+    private fun hasActiveTransport(transportType: Int, requireInternet: Boolean = true): Boolean {
+        return runCatching {
+            @Suppress("DEPRECATION")
+            connectivityManager.allNetworks.any { net ->
+                val caps = connectivityManager.getNetworkCapabilities(net) ?: return@any false
+                val hasTransport = caps.hasTransport(transportType)
+                if (!requireInternet) hasTransport else hasTransport && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun syncExternalAudioStates(announce: Boolean) {
+        val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val hasBtNow = outputs.any { dev ->
+            val isBleHeadset = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+            val isBleSpeaker = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
+            dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                isBleHeadset || isBleSpeaker
+        }
+        val hasWiredNow = outputs.any { dev ->
+            dev.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                dev.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                dev.type == AudioDeviceInfo.TYPE_USB_HEADSET
+        }
+
+        if (hasBtNow != btAudioConnected) {
+            btAudioConnected = hasBtNow
+            if (announce && isPastStartupGuard() && prefs.announceNetworkChange && prefs.masterSwitch) {
+                speakSystemAlert(if (hasBtNow) "Bluetooth audio connected" else "Bluetooth audio disconnected")
+            }
+        }
+        if (hasWiredNow != wiredHeadsetConnected) {
+            wiredHeadsetConnected = hasWiredNow
+            if (announce && isPastStartupGuard() && prefs.announceNetworkChange && prefs.masterSwitch) {
+                speakSystemAlert(if (hasWiredNow) "Headphones connected" else "Headphones disconnected")
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -246,7 +469,6 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         if (System.currentTimeMillis() < prefs.pausedUntilMs) return
         if (sbn.packageName == packageName || isCallOngoing() || AntiTheftManager.isSirenActive()) return
 
-        // Keep TTS healthy in long background sessions
         if (!isTtsReady) {
             initTtsEngine(force = false)
         }
@@ -267,7 +489,6 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
 
         val appName = getAppLabel(sbn.packageName)
 
-        // Check Custom Voice Schedules first (App keeps running 24/7, only voice mutes during schedule)
         val activeSchedule = prefs.getActiveScheduleNow()
         val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
         val processed = AdvancedTextProcessor.process(
@@ -344,7 +565,6 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         val repeatCount = if (processed.isUrgentVip) prefs.repeatUrgentCount.coerceIn(1, 3) else 1
         val finalDelay = maxOf(prefs.delayBeforeSpeakMs, prefs.screenOnGraceDelayMs)
 
-        // Acquire WakeLock BEFORE delay so Doze mode never swallows delayed playback
         acquireWakeLock()
         mainHandler.postDelayed({
             if (!prefs.masterSwitch || isCallOngoing()) {
@@ -403,7 +623,7 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         return Triple(title, body, convoTitle)
     }
 
-    private fun enqueueSpeech(text: String, isBangla: Boolean, alreadyRetried: Boolean) {
+    private fun enqueueSpeech(text: String, isBangla: Boolean, alreadyRetried: Boolean, waitCycles: Int = 0) {
         if (!isTtsReady || tts == null) {
             synchronized(pendingLock) {
                 if (pendingSpeech.size < 12) pendingSpeech.add(Triple(text, isBangla, alreadyRetried))
@@ -414,6 +634,14 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
             return
         }
         acquireWakeLock()
+
+        // If another utterance is currently speaking, wait briefly so chimes and back-to-back alerts never overlap
+        if (MasterAudioPipeline.isBusy() && waitCycles < 20) {
+            mainHandler.postDelayed({
+                enqueueSpeech(text, isBangla, alreadyRetried, waitCycles + 1)
+            }, 350L)
+            return
+        }
 
         val chime = prefs.chimeStyle
         if (chime != ChimeStyle.OFF) {
@@ -492,6 +720,7 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
     fun speakSystemAlert(message: String) {
         if (!prefs.masterSwitch || isCallOngoing() || AntiTheftManager.isSirenActive()) return
         if (prefs.getActiveScheduleNow() != null || isQuietHoursActive()) return
+        if (prefs.respectSystemDnd && isSystemDndActive()) return
         enqueueSpeech(message, isBangla = false, alreadyRetried = false)
     }
 
@@ -691,7 +920,7 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
     }
 
     private fun isHeadsetOrBluetoothConnected(): Boolean {
-        return audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+        return btAudioConnected || wiredHeadsetConnected || audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
             val isBle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) it.type == AudioDeviceInfo.TYPE_BLE_HEADSET else false
             it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
                 it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
@@ -789,7 +1018,10 @@ class AuralisListenerService : NotificationListenerService(), TextToSpeech.OnIni
         isListenerBound = false
         if (monitorsRegistered) {
             runCatching { unregisterReceiver(systemEventsReceiver) }
-            runCatching { connectivityManager.unregisterNetworkCallback(networkCallback) }
+            runCatching { connectivityManager.unregisterNetworkCallback(wifiCallback) }
+            runCatching { connectivityManager.unregisterNetworkCallback(mobileDataCallback) }
+            runCatching { connectivityManager.unregisterNetworkCallback(vpnCallback) }
+            runCatching { audioManager.unregisterAudioDeviceCallback(audioDeviceCallback) }
             monitorsRegistered = false
         }
         MasterAudioPipeline.stopAll(tts)
